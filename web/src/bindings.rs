@@ -16,10 +16,10 @@ extern "C" {
     /// `{ len(): number, read(at: number, into: Uint8Array): number }`: `read` returns how many
     /// bytes it put in `into`, -1 to retry later (the network is away), -2 when the part is gone.
     pub type JsSource;
-    #[wasm_bindgen(method)]
-    fn len(this: &JsSource) -> f64;
-    #[wasm_bindgen(method)]
-    fn read(this: &JsSource, at: f64, into: &mut [u8]) -> f64;
+    #[wasm_bindgen(method, catch)]
+    fn len(this: &JsSource) -> Result<f64, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn read(this: &JsSource, at: f64, into: &mut [u8]) -> Result<f64, JsValue>;
 }
 
 struct JsBytes(JsSource);
@@ -33,17 +33,25 @@ unsafe impl Send for JsBytes {}
 unsafe impl Sync for JsBytes {}
 
 impl ByteSource for JsBytes {
+    /// A `len` that throws, or answers with no number, is a part of no bytes.
     fn len(&self) -> u64 {
-        self.0.len().max(0.0) as u64
+        match self.0.len() {
+            Ok(n) if n.is_finite() && n > 0.0 => n as u64,
+            _ => 0,
+        }
     }
     fn read_at(&mut self, at: u64, into: &mut [u8]) -> Result<usize, ReadError> {
-        let n = self.0.read(at as f64, into);
-        if n == -1.0 {
+        // a throw, or anything but a whole number from -2 up to the buffer's size, is "gone":
+        // never a silent end of file
+        let n = self.0.read(at as f64, into).map_err(|_| ReadError::Gone)?;
+        if !n.is_finite() || n.fract() != 0.0 || n < -2.0 || n > into.len() as f64 {
+            Err(ReadError::Gone)
+        } else if n == -1.0 {
             Err(ReadError::Retry)
         } else if n < 0.0 {
             Err(ReadError::Gone)
         } else {
-            Ok((n as usize).min(into.len()))
+            Ok(n as usize)
         }
     }
 }
@@ -83,17 +91,30 @@ impl WebDecoder {
     }
 }
 
+/// The most parts a mix has (six).
+const MAX_PARTS: usize = 8;
+
+/// The mixer works in place in wasm memory: JS writes each part's block (interleaved stereo, at
+/// `inputPtr(i)`), calls `process(frames)`, and reads the mix at `outPtr()`, through
+/// `new Float32Array(memory.buffer, ptr, frames * 2)` (made again if `memory.buffer` changes).
+/// Nothing is allocated per block.
 #[wasm_bindgen(js_name = WebMixer)]
 pub struct WebMixer {
     mixer: Mixer,
-    scratch: Vec<Vec<f32>>,
+    block: usize,
+    inputs: Vec<Vec<f32>>,
+    out: Vec<f32>,
 }
 
 #[wasm_bindgen(js_class = WebMixer)]
 impl WebMixer {
+    /// `block` is the most frames one `process` takes (128 for an AudioWorklet).
     #[wasm_bindgen(constructor)]
-    pub fn new(parts: Vec<String>, rate: u32) -> WebMixer {
-        WebMixer { mixer: Mixer::new(parts, rate), scratch: Vec::new() }
+    pub fn new(parts: Vec<String>, rate: u32, block: u32) -> WebMixer {
+        let mut parts = parts;
+        parts.truncate(MAX_PARTS);
+        let block = (block as usize).max(1);
+        WebMixer { inputs: vec![vec![0.0; block * 2]; parts.len()], out: vec![0.0; block * 2], block, mixer: Mixer::new(parts, rate) }
     }
 
     #[wasm_bindgen(js_name = setGains)]
@@ -101,26 +122,37 @@ impl WebMixer {
         self.mixer.set_gains(&gains.to_vec());
     }
 
-    /// `inputs` are the parts' blocks (one `Float32Array` each); the mix goes into `out`.
-    pub fn process(&mut self, inputs: Array, out: &mut [f32]) {
-        let n = inputs.length() as usize;
-        if self.scratch.len() < n {
-            self.scratch.resize_with(n, Vec::new);
+    /// Where part `i`'s block goes in wasm memory.
+    #[wasm_bindgen(js_name = inputPtr)]
+    pub fn input_ptr(&self, i: usize) -> u32 {
+        self.inputs.get(i).map_or(0, |v| v.as_ptr() as u32)
+    }
+
+    /// Where the mix comes out.
+    #[wasm_bindgen(js_name = outPtr)]
+    pub fn out_ptr(&self) -> u32 {
+        self.out.as_ptr() as u32
+    }
+
+    /// Mixes `frames` frames (at most `block`) of the parts' blocks into the out block.
+    pub fn process(&mut self, frames: u32) {
+        let n = (frames as usize).min(self.block) * 2;
+        let mut views: [&[f32]; MAX_PARTS] = [&[]; MAX_PARTS];
+        for (v, input) in views.iter_mut().zip(&self.inputs) {
+            *v = &input[..n];
         }
-        for i in 0..n {
-            let a: Float32Array = inputs.get(i as u32).unchecked_into();
-            let len = a.length() as usize;
-            let buf = &mut self.scratch[i];
-            buf.resize(len, 0.0);
-            a.copy_to(buf);
-        }
-        let views: Vec<&[f32]> = self.scratch[..n].iter().map(|v| v.as_slice()).collect();
-        self.mixer.process(&views, out);
+        self.mixer.process(&views[..self.inputs.len()], &mut self.out[..n]);
     }
 
     pub fn seeked(&mut self) {
         self.mixer.seeked();
     }
+}
+
+/// The wasm memory the pointers point into.
+#[wasm_bindgen(js_name = wasmMemory)]
+pub fn wasm_memory() -> JsValue {
+    wasm_bindgen::memory()
 }
 
 #[wasm_bindgen(js_name = WebLyrics)]

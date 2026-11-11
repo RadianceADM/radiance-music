@@ -15,7 +15,7 @@ const files = {
   "/tone.flac": ["web/tests/fixtures/tone.flac", "audio/flac"],
 };
 const pageHtml = `<!doctype html><meta charset=utf-8><script type=module>
-import init, { WebDecoder, WebMixer, WebQueue, WebSliders, WebLyrics, mixParts } from "/radiance_web.js";
+import init, { wasmMemory, WebDecoder, WebMixer, WebQueue, WebSliders, WebLyrics, mixParts } from "/radiance_web.js";
 window.result = (async () => {
   await init();
   const bytes = new Uint8Array(await (await fetch("/tone.flac")).arrayBuffer());
@@ -28,17 +28,51 @@ window.result = (async () => {
     if (b === "wait") throw new Error("unexpected wait");
     blocks.push(b); frames += b.length / 2;
   }
-  const mixer = new WebMixer(["drums", "bass", "other", "vocals"], 44100);
-  mixer.setGains(new Float64Array([1, 1, 0.5, 0]));
-  const out = new Float32Array(2048);
-  const first = blocks[0].subarray(0, 2048);
-  // the limiter's look-ahead delays the sound, so run a few blocks
-  for (let i = 0; i < 4; i++) mixer.process([first, first, first, first], out);
-  let energy = 0; for (const x of out) { if (!Number.isFinite(x)) throw new Error("not finite"); energy += x * x; }
+  // the mixer, through wasm memory: gains [1,1,1,0] over four known sines
+  const BLOCK = 128, N = 128 * 1000, LOOK = 352;
+  // the apps keep loudness: a muted part is made up for, so the sum is raised by sqrt(whole / left) = sqrt(4/3), reached after its 0.25 s glide has settled
+  const MAKEUP = Math.sqrt(4 / 3);
+  const mem = wasmMemory();
+  const mixer = new WebMixer(["drums", "bass", "other", "vocals"], 44100, BLOCK);
+  mixer.setGains(new Float64Array([1, 1, 1, 0]));
+  // whole cycles per block, so every part has the same power in every block
+  const sig = (k, n, c) => 0.1 * Math.sin(2 * Math.PI * (k + 1) * n / BLOCK) * (c ? 0.9 : 1);
+  const mixed = new Float32Array(N * 2);
+  for (let b0 = 0; b0 < N; b0 += BLOCK) {
+    for (let k = 0; k < 4; k++) {
+      const v = new Float32Array(mem.buffer, mixer.inputPtr(k), BLOCK * 2);
+      for (let f = 0; f < BLOCK; f++) { v[2 * f] = sig(k, b0 + f, 0); v[2 * f + 1] = sig(k, b0 + f, 1); }
+    }
+    mixer.process(BLOCK);
+    mixed.set(new Float32Array(mem.buffer, mixer.outPtr(), BLOCK * 2), b0 * 2);
+  }
+  let maxDiff = 0;
+  for (let n = 100000; n < N - LOOK; n++) for (let c = 0; c < 2; c++) {
+    const want = MAKEUP * (sig(0, n, c) + sig(1, n, c) + sig(2, n, c));
+    maxDiff = Math.max(maxDiff, Math.abs(mixed[2 * (n + LOOK) + c] - want));
+  }
+  const energy = mixed.reduce((a, x) => a + x * x, 0);
+  // sources that misbehave
+  const mk = (bad) => { let armed = false, used = false; const src = { len: () => bytes.length, read: (at, into) => {
+    if (armed && (bad !== "once" || !used)) { used = true; if (bad === "throw") throw new Error("boom"); if (bad === "undef") return undefined; if (bad === "gone") return -2; if (bad === "once") return -1; }
+    const n = Math.min(into.length, bytes.length - at); into.set(bytes.subarray(at, at + n)); return n; } };
+    return { src, arm: () => { armed = true; } }; };
+  const run = (bad) => {
+    const m = mk(bad); const d = new WebDecoder(m.src, "flac"); m.arm();
+    let got = 0, waits = 0;
+    for (let i = 0; i < 2000; i++) {
+      const b = d.fill(4096);
+      if (b === "end") return { got, waits, ended: true };
+      if (b === "wait") { waits++; if (bad === "once") m.src.read = ((r) => r)(m.src.read); if (waits > 50) break; continue; }
+      got += b.length / 2;
+    }
+    return { got, waits, ended: false };
+  };
+  const once = run("once"), gone = run("gone"), thrown = run("throw"), undef = run("undef");
   const q = new WebQueue();
   q.set(JSON.stringify([{server:"s",id:"a",title:"A",artist:"x",seconds:1},{server:"s",id:"b",title:"B",artist:"x",seconds:1}]), 0);
   const s = new WebSliders(); s.setVoice("novocals");
-  return { frames, duration: dec.duration(), energy, out: out.length, ids: q.ids(), voice: s.voice(), parts: mixParts(["drums","bass","other","vocals"]), lines: new WebLyrics("[00:01.00]hello world", "lrc").lines() };
+  return { frames, duration: dec.duration(), energy, maxDiff, once, gone, thrown, undef, ids: q.ids(), voice: s.voice(), parts: mixParts(["drums","bass","other","vocals"]), lines: new WebLyrics("[00:01.00]hello world", "lrc").lines() };
 })().then(r => r, e => ({ error: String(e) }));
 </script>`;
 
@@ -60,7 +94,9 @@ try {
   console.log(JSON.stringify(r));
   if (r.error) throw new Error(r.error);
   if (Math.abs(r.frames - 88200) > 2048) throw new Error(`frames ${r.frames}`);
-  if (!(r.energy > 0) || r.out !== 2048) throw new Error("mixer gave no block");
+  if (!(r.energy > 0) || !(r.maxDiff < 5e-4)) throw new Error(`mixer off by ${r.maxDiff}`);
+  if (r.once.waits < 1 || !r.once.ended || Math.abs(r.once.got - 88200) > 2048) throw new Error("retry once");
+  for (const k of ["gone", "thrown", "undef"]) if (!r[k].ended || r[k].got >= 80000) throw new Error(`${k} source: ${JSON.stringify(r[k])}`);
   if (r.ids.join() !== "s/a,s/b" || r.voice !== "novocals" || r.parts.length !== 4 || r.lines.length !== 1) throw new Error("bindings");
   console.log("ok");
   code = 0;

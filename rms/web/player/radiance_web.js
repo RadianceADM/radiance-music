@@ -120,6 +120,12 @@ export class WebLyrics {
 }
 if (Symbol.dispose) WebLyrics.prototype[Symbol.dispose] = WebLyrics.prototype.free;
 
+/**
+ * The mixer works in place in wasm memory: JS writes each part's block (interleaved stereo, at
+ * `inputPtr(i)`), calls `process(frames)`, and reads the mix at `outPtr()`, through
+ * `new Float32Array(memory.buffer, ptr, frames * 2)` (made again if `memory.buffer` changes).
+ * Nothing is allocated per block.
+ */
 export class WebMixer {
     __destroy_into_raw() {
         const ptr = this.__wbg_ptr;
@@ -132,27 +138,44 @@ export class WebMixer {
         wasm.__wbg_webmixer_free(ptr, 0);
     }
     /**
+     * Where part `i`'s block goes in wasm memory.
+     * @param {number} i
+     * @returns {number}
+     */
+    inputPtr(i) {
+        const ret = wasm.webmixer_inputPtr(this.__wbg_ptr, i);
+        return ret >>> 0;
+    }
+    /**
+     * `block` is the most frames one `process` takes (128 for an AudioWorklet).
      * @param {string[]} parts
      * @param {number} rate
+     * @param {number} block
      */
-    constructor(parts, rate) {
+    constructor(parts, rate, block) {
         const val2 = +rate;
+        const val3 = +block;
         const ptr0 = passArrayJsValueToWasm0(parts, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.webmixer_new(ptr0, len0, val2);
+        const ret = wasm.webmixer_new(ptr0, len0, val2, val3);
         this.__wbg_ptr = ret;
         WebMixerFinalization.register(this, this.__wbg_ptr, this);
         return this;
     }
     /**
-     * `inputs` are the parts' blocks (one `Float32Array` each); the mix goes into `out`.
-     * @param {Array<any>} inputs
-     * @param {Float32Array} out
+     * Where the mix comes out.
+     * @returns {number}
      */
-    process(inputs, out) {
-        var ptr0 = passArrayF32ToWasm0(out, wasm.__wbindgen_malloc);
-        var len0 = WASM_VECTOR_LEN;
-        wasm.webmixer_process(this.__wbg_ptr, inputs, ptr0, len0, out);
+    outPtr() {
+        const ret = wasm.webmixer_outPtr(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Mixes `frames` frames (at most `block`) of the parts' blocks into the out block.
+     * @param {number} frames
+     */
+    process(frames) {
+        wasm.webmixer_process(this.__wbg_ptr, frames);
     }
     seeked() {
         wasm.webmixer_seeked(this.__wbg_ptr);
@@ -400,6 +423,15 @@ export function mixParts(has) {
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
     return v2;
 }
+
+/**
+ * The wasm memory the pointers point into.
+ * @returns {any}
+ */
+export function wasmMemory() {
+    const ret = wasm.wasmMemory();
+    return ret;
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
@@ -407,8 +439,9 @@ function __wbg_get_imports() {
             const ret = Error(getStringFromWasm0(arg0, arg1));
             return ret;
         },
-        __wbg___wbindgen_copy_to_typed_array_680b191e71920dc1: function(arg0, arg1, arg2) {
-            new Uint8Array(arg2.buffer, arg2.byteOffset, arg2.byteLength).set(getArrayU8FromWasm0(arg0, arg1));
+        __wbg___wbindgen_memory_17a1178bc3328ea3: function() {
+            const ret = wasm.memory;
+            return ret;
         },
         __wbg___wbindgen_string_get_7ce8eee7fd327545: function(arg0, arg1) {
             const obj = arg1;
@@ -421,23 +454,11 @@ function __wbg_get_imports() {
         __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
-        __wbg_get_d7176cfb76d71114: function(arg0, arg1) {
-            const ret = arg0[arg1 >>> 0];
-            return ret;
-        },
-        __wbg_len_e1468d83fc783242: function(arg0) {
+        __wbg_len_0a0acdb42352333c: function() { return handleError(function (arg0) {
             const ret = arg0.len();
             return ret;
-        },
+        }, arguments); },
         __wbg_length_5a8bb8abe1e54e15: function(arg0) {
-            const ret = arg0.length;
-            return ret;
-        },
-        __wbg_length_6e9d2869242cabf3: function(arg0) {
-            const ret = arg0.length;
-            return ret;
-        },
-        __wbg_length_b03a0fabb109b1e9: function(arg0) {
             const ret = arg0.length;
             return ret;
         },
@@ -457,9 +478,6 @@ function __wbg_get_imports() {
             const ret = Array.of(arg0, arg1);
             return ret;
         },
-        __wbg_prototypesetcall_22b1bb88c4ec5c5a: function(arg0, arg1, arg2) {
-            Float32Array.prototype.set.call(getArrayF32FromWasm0(arg0, arg1), arg2);
-        },
         __wbg_prototypesetcall_a366c038a3918afa: function(arg0, arg1, arg2) {
             Float64Array.prototype.set.call(getArrayF64FromWasm0(arg0, arg1), arg2);
         },
@@ -467,10 +485,10 @@ function __wbg_get_imports() {
             const ret = arg0.push(arg1);
             return ret;
         },
-        __wbg_read_8b9dde9585dd0402: function(arg0, arg1, arg2, arg3) {
+        __wbg_read_fe4b18daa0f15df1: function() { return handleError(function (arg0, arg1, arg2, arg3) {
             const ret = arg0.read(arg1, getArrayU8FromWasm0(arg2, arg3));
             return ret;
-        },
+        }, arguments); },
         __wbg_set_2793479888329cb6: function() { return handleError(function (arg0, arg1, arg2) {
             const ret = Reflect.set(arg0, arg1, arg2);
             return ret;
@@ -596,13 +614,6 @@ function handleError(f, args) {
 
 function isLikeNone(x) {
     return x === undefined || x === null;
-}
-
-function passArrayF32ToWasm0(arg, malloc) {
-    const ptr = malloc(arg.length * 4, 4) >>> 0;
-    getFloat32ArrayMemory0().set(arg, ptr / 4);
-    WASM_VECTOR_LEN = arg.length;
-    return ptr;
 }
 
 function passArrayJsValueToWasm0(array, malloc) {
