@@ -32,6 +32,13 @@ pub enum Fill {
     Wait,
 }
 
+enum Seeked {
+    Landed,
+    PastEnd,
+    Away,
+    Failed(String),
+}
+
 enum Step {
     Data,
     End,
@@ -50,6 +57,11 @@ pub struct PartDecoder {
     ended: bool,
     /// Frames (at the part's own rate) still to drop after a seek landed before the asked time.
     skip: u64,
+    /// A seek the network was away for: `step` lands it first.
+    pending_seek: Option<f64>,
+    /// The seek that landed, until its first packet has decoded: if a read fails before then, it is
+    /// queued again, as the parser can't be trusted halfway into that packet.
+    after_seek: Option<f64>,
     duration: Option<f64>,
 }
 
@@ -96,6 +108,8 @@ impl PartDecoder {
             pending: Vec::new(),
             ended: false,
             skip: 0,
+            pending_seek: None,
+            after_seek: None,
             duration,
         })
     }
@@ -124,9 +138,13 @@ impl PartDecoder {
         Fill::Got(n)
     }
 
+    /// Never fails because the network is away: the seek is kept and lands once the bytes come
+    /// (`fill` says `Wait` until then).
     pub fn seek(&mut self, secs: f64) -> Result<(), String> {
         let secs = secs.max(0.0);
         self.pending.clear();
+        self.pending_seek = None;
+        self.after_seek = None;
         if let Some(r) = &mut self.resampler {
             r.reset();
         }
@@ -134,32 +152,63 @@ impl PartDecoder {
             self.ended = true;
             return Ok(());
         }
+        self.ended = false;
+        match self.try_seek(secs) {
+            Seeked::Landed => {
+                self.after_seek = Some(secs);
+                Ok(())
+            }
+            Seeked::PastEnd => {
+                self.ended = true;
+                Ok(())
+            }
+            Seeked::Away => {
+                self.pending_seek = Some(secs);
+                Ok(())
+            }
+            Seeked::Failed(m) => Err(m),
+        }
+    }
+
+    fn try_seek(&mut self, secs: f64) -> Seeked {
         self.handle.clear_failure();
         let to = SeekTo::Time { time: Time::from(secs), track_id: Some(self.track_id) };
         match self.format.seek(SeekMode::Accurate, to) {
-            Ok(at) => self.skip = at.required_ts.saturating_sub(at.actual_ts),
-            // beyond the last packet (a part whose length isn't in its header)
-            Err(Error::SeekError(_)) => {
-                self.ended = true;
-                return Ok(());
+            Ok(at) => {
+                self.skip = at.required_ts.saturating_sub(at.actual_ts);
+                self.decoder.reset();
+                Seeked::Landed
             }
-            Err(e) => {
-                return Err(match self.handle.failure() {
-                    Some(ReadError::Retry) => "the network is away".to_string(),
-                    Some(ReadError::Gone) => "the part is gone".to_string(),
-                    None => format!("can't seek: {e}"),
-                })
-            }
+            Err(e) => match self.handle.failure() {
+                Some(ReadError::Retry) => Seeked::Away,
+                Some(ReadError::Gone) => Seeked::Failed("the part is gone".to_string()),
+                // beyond the last packet (a part whose length isn't in its header)
+                None => match e {
+                    Error::SeekError(_) => Seeked::PastEnd,
+                    e => Seeked::Failed(format!("can't seek: {e}")),
+                },
+            },
         }
-        self.decoder.reset();
-        self.ended = false;
-        Ok(())
     }
 
     /// Decode one packet into `pending`.
     fn step(&mut self) -> Step {
         if self.ended {
             return Step::End;
+        }
+        if let Some(secs) = self.pending_seek {
+            match self.try_seek(secs) {
+                Seeked::Landed => {
+                    self.pending_seek = None;
+                    self.after_seek = Some(secs);
+                }
+                Seeked::Away => return Step::Wait,
+                Seeked::PastEnd | Seeked::Failed(_) => {
+                    self.pending_seek = None;
+                    self.ended = true;
+                    return Step::End;
+                }
+            }
         }
         match self.handle.ensure_ahead(AHEAD) {
             Ok(()) => {}
@@ -170,6 +219,8 @@ impl PartDecoder {
             }
         }
         loop {
+            // only a failure inside this packet counts below, not one left from earlier
+            self.handle.clear_failure();
             let packet = match self.format.next_packet() {
                 Ok(p) => p,
                 Err(Error::IoError(_)) => {
@@ -177,6 +228,9 @@ impl PartDecoder {
                     return match self.handle.failure() {
                         Some(ReadError::Retry) => {
                             self.handle.clear_failure();
+                            if let Some(secs) = self.after_seek {
+                                self.pending_seek = Some(secs);
+                            }
                             Step::Wait
                         }
                         _ => {
@@ -221,6 +275,7 @@ impl PartDecoder {
                         Some(r) => r.push(&stereo, &mut self.pending),
                         None => self.pending.extend_from_slice(&stereo),
                     }
+                    self.after_seek = None;
                     return Step::Data;
                 }
                 // a damaged packet: skip it, as every player does
@@ -238,7 +293,7 @@ impl PartDecoder {
 mod tests {
     use super::*;
     use crate::source::ReadError;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
     fn fixture(name: &str) -> Vec<u8> {
@@ -258,23 +313,26 @@ mod tests {
         }
     }
 
-    /// Fails with `Retry` on the `fail_on`-th read since `armed` was set, once.
+    /// Armed after `open`: with `away` set every read fails with `Retry`; with `fail_from` set the
+    /// first read at or past that offset fails once.
     struct Flaky {
         data: Vec<u8>,
-        reads: Arc<AtomicUsize>,
-        armed: Arc<AtomicUsize>,
-        fail_on: usize,
+        armed: Arc<AtomicBool>,
+        away: Arc<AtomicBool>,
+        fail_from: Option<u64>,
+        failed: bool,
     }
     impl ByteSource for Flaky {
         fn len(&self) -> u64 {
             self.data.len() as u64
         }
         fn read_at(&mut self, at: u64, into: &mut [u8]) -> Result<usize, ReadError> {
-            if self.armed.load(Ordering::SeqCst) == 1 {
-                let n = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
-                if n == self.fail_on {
-                    return Err(ReadError::Retry);
-                }
+            if self.away.load(Ordering::SeqCst) {
+                return Err(ReadError::Retry);
+            }
+            if self.armed.load(Ordering::SeqCst) && !self.failed && self.fail_from.is_some_and(|f| at >= f) {
+                self.failed = true;
+                return Err(ReadError::Retry);
             }
             let at = at as usize;
             let n = into.len().min(self.data.len().saturating_sub(at));
@@ -341,38 +399,76 @@ mod tests {
         assert!((dec.duration().unwrap() - 2.0).abs() < 0.05);
     }
 
+    const LONG: [(&str, &str); 3] = [("noise.flac", "flac"), ("noise.ogg", "ogg"), ("noise.m4a", "m4a")];
+
+    fn same_bits(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+    }
+
     #[test]
     fn a_read_that_fails_is_retried_not_garbled() {
-        for (name, hint) in [("tone.flac", "flac"), ("tone.ogg", "ogg"), ("tone.m4a", "m4a")] {
+        for (name, hint) in LONG {
             let clean = decode_all(&mut open(name, hint));
 
-            let armed = Arc::new(AtomicUsize::new(0));
-            let reads = Arc::new(AtomicUsize::new(0));
+            let armed = Arc::new(AtomicBool::new(false));
+            let data = fixture(name);
             let src = Flaky {
-                data: fixture(name),
-                reads: reads.clone(),
                 armed: armed.clone(),
-                fail_on: 3,
+                away: Arc::new(AtomicBool::new(false)),
+                fail_from: Some(data.len() as u64 * 2 / 3),
+                failed: false,
+                data,
             };
             let mut dec = PartDecoder::open(Box::new(src), hint).unwrap();
-            armed.store(1, Ordering::SeqCst);
+            armed.store(true, Ordering::SeqCst);
 
             let mut got = Vec::new();
-            let mut waited = false;
+            let mut waits = 0;
             loop {
-                match dec.fill(&mut got, 1024) {
+                match dec.fill(&mut got, 1) {
                     Fill::Got(_) => {}
-                    Fill::Wait => waited = true,
+                    Fill::Wait => waits += 1,
                     Fill::End => break,
                 }
             }
-            // the small Ogg and M4A fixtures are mostly read while opening (the probe walks them):
-            // nothing left to fail there, so only the FLAC one must hit the failure
-            let hit = reads.load(Ordering::SeqCst) >= 3;
-            assert_eq!(waited, hit, "{name}: the failed read must show as Wait");
-            assert!(hit || name != "tone.flac", "{name}: no 3rd read to fail");
-            assert_eq!(got.len(), clean.len(), "{name}");
-            assert!(got.iter().zip(&clean).all(|(a, b)| a.to_bits() == b.to_bits()), "{name}: samples differ");
+            assert_eq!(waits, 1, "{name}: one failed read, one Wait (none at the end)");
+            assert!(same_bits(&got, &clean), "{name}: samples differ from a clean decode");
+        }
+    }
+
+    #[test]
+    fn a_seek_while_the_network_is_away_waits_then_lands() {
+        for (name, hint) in LONG {
+            // the same history as below (0.5 s decoded, then the seek): symphonia's AAC decoder keeps
+            // its overlap state across `reset`, so a seek straight after open would differ there
+            let mut clean_dec = open(name, hint);
+            assert!(matches!(clean_dec.fill(&mut Vec::new(), 22_050), Fill::Got(_)));
+            clean_dec.seek(1.0).unwrap();
+            let clean = decode_all(&mut clean_dec);
+            assert!(clean.len() / 2 > 40_000, "{name}: fixture too short");
+
+            let away = Arc::new(AtomicBool::new(false));
+            let src = Flaky {
+                data: fixture(name),
+                armed: Arc::new(AtomicBool::new(false)),
+                away: away.clone(),
+                fail_from: None,
+                failed: false,
+            };
+            let mut dec = PartDecoder::open(Box::new(src), hint).unwrap();
+            let mut got = Vec::new();
+            assert!(matches!(dec.fill(&mut got, 22_050), Fill::Got(_)));
+
+            away.store(true, Ordering::SeqCst);
+            dec.seek(1.0).unwrap();
+            got.clear();
+            assert_eq!(dec.fill(&mut got, 4096), Fill::Wait, "{name}");
+            assert!(got.is_empty(), "{name}");
+            assert_eq!(dec.fill(&mut got, 4096), Fill::Wait, "{name}: still away");
+
+            away.store(false, Ordering::SeqCst);
+            let landed = decode_all(&mut dec);
+            assert!(same_bits(&landed, &clean), "{name}: not the same as a clean seek(1.0)");
         }
     }
 }

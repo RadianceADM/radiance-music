@@ -169,6 +169,12 @@ impl<S: ByteSource> Seek for SourceReader<S> {
         if p < 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "seek before the start"));
         }
+        if p as u64 != g.pos {
+            // a jump: what was fetched ahead of the old place is not the new place's, so the
+            // first read there goes to the source (and can say Retry) rather than a stale window
+            g.win.clear();
+            g.win_at = p as u64;
+        }
         g.pos = p as u64;
         Ok(g.pos)
     }
