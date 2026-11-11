@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::limiter::{makeup, Limiter, CEILING};
+use crate::limiter::{average, keep, makeup, Limiter};
 
 use gst::glib;
 use gst::prelude::*;
@@ -570,9 +570,6 @@ struct PartLevel {
     heard: AtomicU64,
 }
 
-/// How long a part's loudness is averaged over.
-const LOUDNESS_S: f64 = 8.0;
-
 impl PartLevel {
     fn new(gain: f64) -> PartLevel {
         PartLevel { power: AtomicU64::new(0f64.to_bits()), gain: AtomicU64::new(gain.to_bits()), heard: AtomicU64::new(0f64.to_bits()) }
@@ -605,9 +602,7 @@ impl PartLevel {
                 let heard = f64::from_bits(self.heard.load(Ordering::Relaxed)) + dt;
                 self.heard.store(heard.to_bits(), Ordering::Relaxed);
                 // all of it so far at first, then the last few seconds
-                let k = (dt / heard).max(1.0 - (-dt / LOUDNESS_S).exp());
-                let was = self.now().0;
-                self.power.store((was + (mean - was) * k).to_bits(), Ordering::Relaxed);
+                self.power.store(average(self.now().0, mean, dt, heard).to_bits(), Ordering::Relaxed);
             }
             gst::PadProbeReturn::Ok
         });
@@ -639,9 +634,8 @@ impl Keep {
         let Some(pad) = keeper.static_pad("src") else { return };
         pad.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
             let Some((rate, channels)) = format_of(pad) else { return gst::PadProbeReturn::Ok };
-            let w = f64::from_bits(self.whole.load(Ordering::Relaxed)).clamp(0.0, 1.0) as f32;
-            let target = 1.0 + (makeup(&self.parts.lock().unwrap().values().map(|p| p.now()).collect::<Vec<_>>()) - 1.0) * (1.0 - w);
-            let ceiling = CEILING + (1.0 - CEILING) * w;
+            let w = f64::from_bits(self.whole.load(Ordering::Relaxed)) as f32;
+            let (target, ceiling) = keep(makeup(&self.parts.lock().unwrap().values().map(|p| p.now()).collect::<Vec<_>>()), w);
             let Some(gst::PadProbeData::Buffer(buffer)) = info.data.as_mut() else { return gst::PadProbeReturn::Ok };
             let buffer = buffer.make_mut();
             let Ok(mut map) = buffer.map_writable() else { return gst::PadProbeReturn::Ok };
