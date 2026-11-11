@@ -59,6 +59,77 @@ pub fn preset(voice: Voice, part: &str) -> f64 {
     }
 }
 
+/// The four parts of a song split in four.
+pub const FOUR: [&str; 4] = ["drums", "bass", "other", "vocals"];
+
+/// The parts the mixer plays for a song, given which of them are there: its six (split in six), its four;
+/// or, split before there were four, its music and vocals; else none.
+pub fn mix_parts(has: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    if SIX.iter().all(|p| has(p)) {
+        SIX.to_vec()
+    } else if FOUR.iter().all(|p| has(p)) {
+        FOUR.to_vec()
+    } else if has("music") && has("vocals") {
+        vec!["music", "vocals"]
+    } else {
+        vec![]
+    }
+}
+
+/// What a voice button writes into the sliders: every part of the six, then Music.
+pub fn voice_sliders(v: Voice) -> Vec<(&'static str, f64)> {
+    SIX.iter().copied().chain(["music"]).map(|p| (p, preset(v, p))).collect()
+}
+
+/// The slider gains that carry on from song to song, and the voice picked.
+#[derive(Clone, Debug)]
+pub struct Sliders {
+    gains: HashMap<String, f64>,
+    voice: Voice,
+}
+
+impl Default for Sliders {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sliders {
+    pub fn new() -> Sliders {
+        Sliders { gains: HashMap::new(), voice: Voice::Song }
+    }
+
+    /// A slider moved: its gain, kept between 0 and 1.
+    pub fn set(&mut self, part: &str, gain: f64) {
+        self.gains.insert(part.to_string(), gain.clamp(0.0, 1.0));
+    }
+
+    /// A voice button: its preset goes into the sliders, and it stays picked.
+    pub fn set_voice(&mut self, v: Voice) {
+        for (p, g) in voice_sliders(v) {
+            self.set(p, g);
+        }
+        self.voice = v;
+    }
+
+    pub fn voice(&self) -> Voice {
+        self.voice
+    }
+
+    /// Every slider back at full, the voice back to the song.
+    pub fn reset(&mut self) {
+        self.gains.clear();
+        self.voice = Voice::Song;
+    }
+
+    /// The gains of `parts`, in order (split in six or not: piano and guitar follow Other).
+    pub fn gains_for(&self, parts: &[&str]) -> Vec<f64> {
+        let six = parts.contains(&"guitar") && parts.contains(&"piano");
+        let g = part_volumes(&self.gains, six);
+        parts.iter().map(|p| g.get(*p).copied().unwrap_or(1.0)).collect()
+    }
+}
+
 /// A part's title on its Mixer row.
 pub fn part_title(part: &str) -> &'static str {
     match part {
@@ -156,6 +227,40 @@ mod tests {
     }
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn mix_parts_picks_six_then_four_then_two() {
+        use std::collections::HashSet;
+        let has = |set: &'static [&'static str]| {
+            let s: HashSet<&str> = set.iter().copied().collect();
+            move |p: &str| s.contains(p)
+        };
+        assert_eq!(mix_parts(has(&["drums", "bass", "other", "vocals", "guitar", "piano"])), SIX.to_vec());
+        assert_eq!(mix_parts(has(&["drums", "bass", "other", "vocals"])), FOUR.to_vec());
+        assert_eq!(mix_parts(has(&["music", "vocals"])), vec!["music", "vocals"]);
+        assert!(mix_parts(has(&["music"])).is_empty());
+        assert!(mix_parts(has(&["drums", "bass", "other"])).is_empty());
+    }
+
+    #[test]
+    fn a_voice_pick_carries_on_until_reset() {
+        let mut s = Sliders::new();
+        s.set_voice(Voice::NoVocals);
+        assert_eq!(s.gains_for(&FOUR), vec![1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(s.gains_for(&["music", "vocals"]), vec![1.0, 0.0]);
+        s.reset();
+        assert_eq!(s.gains_for(&FOUR), vec![1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(s.voice(), Voice::Song);
+    }
+
+    #[test]
+    fn a_slider_is_kept_between_0_and_1() {
+        let mut s = Sliders::new();
+        s.set("drums", 1.7);
+        assert_eq!(s.gains_for(&["drums"]), vec![1.0]);
+        s.set("drums", -0.2);
+        assert_eq!(s.gains_for(&["drums"]), vec![0.0]);
+    }
 
     /// Owner, 2026-11-07: "diba dapat automatic sya babalek sa song kase di pa downloaded". The voice buttons show
     /// what's heard: Song while the voice picked waits for the song's split, and what it's splitting for (a loading

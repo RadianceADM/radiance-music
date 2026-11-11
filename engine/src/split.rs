@@ -170,15 +170,7 @@ fn model_for(t: &Track) -> &'static str {
 /// The parts the mixer plays for a song: its six (split in six), its four; or,
 /// split before there were four, its music and vocals; else none.
 pub fn mix_parts(t: &Track) -> Vec<&'static str> {
-    if has_six(t) {
-        SIX.to_vec()
-    } else if has_parts(t) {
-        PARTS.to_vec()
-    } else if ready_part(t, "music").is_some() && ready_part(t, "vocals").is_some() {
-        vec!["music", "vocals"]
-    } else {
-        vec![]
-    }
+    radiance_core::mix::mix_parts(|p| ready_part(t, p).is_some())
 }
 
 /// Runs a GStreamer pipeline to its end (worker thread).

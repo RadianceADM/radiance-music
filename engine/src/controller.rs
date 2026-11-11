@@ -35,7 +35,7 @@ use crate::sources::Sources;
 use crate::split;
 use crate::splitting::Phase;
 use crate::effects::{self, Sound};
-use radiance_core::mix::{part_volumes, preset, Voice};
+use radiance_core::mix::{part_volumes, Voice};
 use crate::track::{Source, Track};
 
 mod party;
@@ -2653,8 +2653,8 @@ impl Engine {
         // back with every part at full), and its split asked for
         {
             let mut g = self.part_gains.borrow_mut();
-            for p in radiance_core::mix::SIX.iter().chain(["music"].iter()) {
-                g.insert(p.to_string(), preset(v, p));
+            for (p, gain) in radiance_core::mix::voice_sliders(v) {
+                g.insert(p.to_string(), gain);
             }
         }
         if split::mix_parts(&t).is_empty() && v != Voice::Song {
