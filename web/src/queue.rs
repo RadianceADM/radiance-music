@@ -70,12 +70,19 @@ impl PageQueue {
 
     pub fn insert_next(&mut self, song_json: &str) {
         if let Some(t) = parse(song_json).as_ref().and_then(track_of) {
+            if let Some(orig) = self.original.as_mut() {
+                let at = self.queue.at_index().and_then(|c| orig.iter().position(|o| o.key() == c.key()));
+                orig.insert(at.map_or(orig.len(), |i| i + 1), t.clone());
+            }
             self.queue.insert_next(t);
         }
     }
 
     pub fn push(&mut self, song_json: &str) {
         if let Some(t) = parse(song_json).as_ref().and_then(track_of) {
+            if let Some(orig) = self.original.as_mut() {
+                orig.push(t.clone());
+            }
             self.queue.push(t);
         }
     }
@@ -248,5 +255,18 @@ mod tests {
         q.set(&list(2), 1);
         assert_eq!(q.remove(1), Removal { play: None, stop: true });
         assert_eq!(q.ids(), ["srv/s0"]);
+    }
+
+    #[test]
+    fn songs_added_while_shuffled_stay_when_shuffle_goes_off() {
+        let mut q = PageQueue::new();
+        q.set(&list(5), 1);
+        q.set_shuffle(true, 3);
+        let current = q.ids()[q.index()].clone();
+        q.push(r#"{"server":"srv","id":"pushed","title":"P","artist":"A","seconds":1}"#);
+        q.insert_next(r#"{"server":"srv","id":"next","title":"N","artist":"A","seconds":1}"#);
+        q.set_shuffle(false, 0);
+        assert_eq!(q.ids(), ["srv/s0", "srv/s1", "srv/next", "srv/s2", "srv/s3", "srv/s4", "srv/pushed"]);
+        assert_eq!(q.ids()[q.index()], current, "the current song is unchanged");
     }
 }
