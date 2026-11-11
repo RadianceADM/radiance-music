@@ -21,6 +21,8 @@ pub struct Mixer {
     /// Each part's loudness (mean power before its gain) and how much of it has been heard.
     power: Vec<f64>,
     heard: Vec<f64>,
+    /// (power, gain) per part for `makeup`, refilled each block (never grows after `new`).
+    levels: Vec<(f64, f64)>,
     limiter: Limiter,
 }
 
@@ -33,6 +35,7 @@ impl Mixer {
             target: vec![1.0; n],
             power: vec![0.0; n],
             heard: vec![0.0; n],
+            levels: Vec::with_capacity(n),
             limiter: Limiter::new(CHANNELS, rate),
         }
     }
@@ -71,9 +74,10 @@ impl Mixer {
             let rest = (frames - input.len() / CHANNELS) as f32;
             self.now[i] = if g < target { (g + step * rest).min(target) } else { (g - step * rest).max(target) };
         }
-        let levels: Vec<(f64, f64)> = self.power.iter().zip(&self.target).map(|(&p, &g)| (p, g)).collect();
+        self.levels.clear();
+        self.levels.extend(self.power.iter().zip(&self.target).map(|(&p, &g)| (p, g)));
         // the song's own file is never heard in a split song: whole = 0
-        let (make, ceiling) = keep(makeup(&levels), 0.0);
+        let (make, ceiling) = keep(makeup(&self.levels), 0.0);
         debug_assert_eq!(ceiling, CEILING);
         self.limiter.process(out, make, ceiling);
     }
@@ -183,5 +187,20 @@ mod tests {
         assert!(out[1500] < out[1000] - 0.1, "the short part ends: {} vs {}", out[1500], out[1000]);
         mixer.seeked();
         mixer.process(&[&short], &mut out);
+    }
+
+    #[test]
+    fn process_does_not_allocate() {
+        let input = vec![0.3f32; 1024];
+        let mut mixer = Mixer::new(names(4), RATE);
+        let mut out = vec![0.0; 1024];
+        mixer.process(&[&input, &input, &input, &input], &mut out);
+        let (cap, ptr) = (mixer.levels.capacity(), mixer.levels.as_ptr());
+        for _ in 0..200 {
+            mixer.set_gains(&[1.0, 0.5, 0.0, 1.0]);
+            mixer.process(&[&input, &input, &input, &input], &mut out);
+        }
+        assert_eq!((mixer.levels.capacity(), mixer.levels.as_ptr()), (cap, ptr));
+        assert_eq!(cap, 4);
     }
 }
