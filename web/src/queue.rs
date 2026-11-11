@@ -1,7 +1,7 @@
 //! The page's queue: the apps' own `core::queue::Queue` over server songs, kept as JSON in the
 //! browser's localStorage (ids and details only, never files).
 
-use radiance_core::queue::{shuffled, Repeat, Step};
+use radiance_core::queue::{shuffled, Removed, Repeat, Step};
 use radiance_core::track::{Source, Track};
 use serde_json::{json, Value};
 
@@ -39,6 +39,17 @@ fn repeat_name(r: Repeat) -> &'static str {
 #[derive(Default)]
 pub struct PageQueue {
     queue: radiance_core::queue::Queue,
+    /// The order before Shuffle (core's own copy does not survive a reload, so the page keeps one).
+    original: Option<Vec<Track>>,
+}
+
+/// What removing a song asks of the page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Removal {
+    /// The id to play now: the song playing was removed and another follows it.
+    pub play: Option<String>,
+    /// The song playing was removed and nothing follows: playback must stop.
+    pub stop: bool,
 }
 
 impl PageQueue {
@@ -49,6 +60,7 @@ impl PageQueue {
     /// Plays `list_json` (an array of songs) from `index`, in the order it is (or shuffled, if on).
     pub fn set(&mut self, list_json: &str, index: usize) {
         let list: Vec<Track> = parse(list_json).and_then(|v| v.as_array().map(|a| a.iter().filter_map(track_of).collect())).unwrap_or_default();
+        self.original = (self.queue.shuffle() && list.len() > 1).then(|| list.clone());
         if list.is_empty() {
             self.queue.set_tracks(vec![], 0);
         } else {
@@ -68,12 +80,25 @@ impl PageQueue {
         }
     }
 
-    pub fn remove(&mut self, i: usize) {
-        self.queue.remove(i);
+    /// Takes the song at `i` out; says what the page must do about the song playing.
+    pub fn remove(&mut self, i: usize) -> Removal {
+        let key = self.queue.get(i).map(|t| t.key());
+        let Some(removed) = self.queue.remove(i) else { return Removal::default() };
+        if let (Some(orig), Some(key)) = (self.original.as_mut(), key) {
+            if let Some(at) = orig.iter().position(|t| t.key() == key) {
+                orig.remove(at);
+            }
+        }
+        match removed {
+            Removed::Current { play: true } => Removal { play: self.queue.at_index().map(|t| t.id.clone()), stop: false },
+            Removed::Current { play: false } => Removal { play: None, stop: true },
+            _ => Removal::default(),
+        }
     }
 
-    pub fn move_item(&mut self, from: usize, to: usize) {
-        self.queue.move_item(from, to, true);
+    /// A song dragged from `from` to before `to`; false when it can't go there.
+    pub fn move_item(&mut self, from: usize, to: usize) -> bool {
+        self.queue.move_item(from, to, true)
     }
 
     /// Next (`by` 1) or back (-1), `at` seconds into the song: the id to play (the same one for a
@@ -89,7 +114,18 @@ impl PageQueue {
     /// Shuffle on or off; the order after the song playing comes from `seed`, the same every time.
     pub fn set_shuffle(&mut self, on: bool, seed: u64) {
         let key = self.queue.at_index().map(|t| t.key());
-        self.queue.set_shuffle(on, key.as_deref(), |rest| shuffled(rest, |_| 1.0, seed));
+        if on {
+            if !self.queue.shuffle() {
+                self.original = Some(self.queue.tracks().to_vec());
+            }
+            self.queue.set_shuffle(true, key.as_deref(), |rest| shuffled(rest, |_| 1.0, seed));
+        } else {
+            self.queue.set_shuffle(false, key.as_deref(), |rest| rest);
+            if let Some(orig) = self.original.take() {
+                let at = key.and_then(|k| orig.iter().position(|t| t.key() == k)).unwrap_or(0);
+                self.queue.restore(orig, at);
+            }
+        }
     }
 
     /// Off, then the whole queue, then this song; returns the new setting's name.
@@ -111,6 +147,7 @@ impl PageQueue {
             "tracks": self.queue.iter().map(|t| t.to_json()).collect::<Vec<_>>(),
             "index": self.queue.index(),
             "shuffle": self.queue.shuffle(),
+            "original": self.original.as_ref().map(|o| o.iter().map(|t| t.to_json()).collect::<Vec<_>>()),
             "repeat": repeat_name(self.queue.repeat()),
         })
         .to_string()
@@ -123,6 +160,11 @@ impl PageQueue {
             let tracks: Vec<Track> = v["tracks"].as_array().map(|a| a.iter().filter_map(Track::from_json).collect()).unwrap_or_default();
             let index = (v["index"].as_u64().unwrap_or(0) as usize).min(tracks.len().saturating_sub(1));
             q.queue.restore(tracks, index);
+            if v["shuffle"].as_bool().unwrap_or(false) {
+                // only sets core's flag: the order is already the shuffled one
+                q.queue.set_shuffle(true, None, |rest| rest);
+                q.original = v["original"].as_array().map(|a| a.iter().filter_map(Track::from_json).collect());
+            }
             match v["repeat"].as_str() {
                 Some("all") => q.queue.set_repeat(Repeat::All),
                 Some("one") => q.queue.set_repeat(Repeat::One),
@@ -173,5 +215,38 @@ mod tests {
         assert_eq!(q.skip(1, 0.0), None);
         assert_eq!(q.cycle_repeat(), "all");
         assert_eq!(q.skip(1, 0.0).as_deref(), Some("srv/s0"));
+    }
+
+    #[test]
+    fn shuffle_survives_a_reload() {
+        let mut q = PageQueue::new();
+        q.set(&list(8), 2);
+        q.set_shuffle(true, 5);
+        let current = q.ids()[q.index()].clone();
+        let mut back = PageQueue::from_json(&q.to_json());
+        assert_eq!(back.ids(), q.ids());
+        back.set_shuffle(false, 0);
+        let want: Vec<String> = (0..8).map(|i| format!("srv/s{i}")).collect();
+        assert_eq!(back.ids(), want, "the original order is back");
+        assert_eq!(back.ids()[back.index()], current, "the same song is playing");
+        assert!(!PageQueue::from_json(&back.to_json()).queue.shuffle());
+    }
+
+    #[test]
+    fn removing_the_current_song_plays_the_next() {
+        let mut q = PageQueue::new();
+        q.set(&list(3), 1);
+        let r = q.remove(1);
+        assert_eq!(r, Removal { play: Some("srv/s2".into()), stop: false });
+        assert_eq!(q.ids(), ["srv/s0", "srv/s2"]);
+        assert_eq!(q.remove(0), Removal::default(), "a song before the current one asks nothing");
+    }
+
+    #[test]
+    fn removing_the_last_current_song_stops() {
+        let mut q = PageQueue::new();
+        q.set(&list(2), 1);
+        assert_eq!(q.remove(1), Removal { play: None, stop: true });
+        assert_eq!(q.ids(), ["srv/s0"]);
     }
 }

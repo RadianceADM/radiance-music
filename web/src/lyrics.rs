@@ -12,7 +12,9 @@ pub fn lyrics_from(text: &str, kind: &str) -> Lyrics {
         "yaml" => parse_lyricsfile(text).unwrap_or(Lyrics::None),
         "lrc" => {
             let lines = parse_lrc(text);
-            if lines.is_empty() {
+            if lines.is_empty() && !text.trim().is_empty() {
+                Lyrics::Plain(text.to_string())
+            } else if lines.is_empty() {
                 Lyrics::None
             } else {
                 Lyrics::Timed { lines, exact: false }
@@ -88,5 +90,13 @@ mod tests {
         assert_eq!(first, vec![(0, 3)], "\"one\" is lit at 1.0");
         let before = lit.lit(2.5);
         assert!(before.contains(&(0, 7)), "\"two\" is lit before 3.0 (at 2.5): {before:?}");
+    }
+
+    #[test]
+    fn plain_text_lrc_shows_as_plain() {
+        let lit = LitLyrics::new(lyrics_from("just words\nno times", "lrc"));
+        assert_eq!(lit.plain(), Some("just words\nno times"));
+        assert!(lit.lines().is_empty());
+        assert_eq!(LitLyrics::new(lyrics_from("  \n", "lrc")).plain(), None);
     }
 }
