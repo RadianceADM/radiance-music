@@ -685,6 +685,36 @@ async fn time_is_the_servers_clock() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_player_files_are_served() {
+    let s = server(true).await;
+    for (path, kind) in [
+        ("/assets/player/radiance_web.js", "text/javascript; charset=utf-8"),
+        ("/assets/player/worker.js", "text/javascript; charset=utf-8"),
+        ("/assets/player/worklet.js", "text/javascript; charset=utf-8"),
+        ("/assets/player/player.js", "text/javascript; charset=utf-8"),
+        ("/assets/player/radiance_web_bg.wasm", "application/wasm"),
+        ("/sw.js", "text/javascript; charset=utf-8"),
+        ("/manifest.webmanifest", "application/manifest+json"),
+    ] {
+        let res = s.http.get(format!("{}{path}", s.base)).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+        assert_eq!(res.headers()["content-type"], kind, "{path}");
+        assert_eq!(res.headers()["cache-control"], "no-cache", "{path}");
+        if path.ends_with(".wasm") {
+            assert_eq!(&res.bytes().await.unwrap()[..4], b"\0asm", "{path}");
+        }
+    }
+    let res = s.http.get(format!("{}/manifest.webmanifest", s.base)).send().await.unwrap();
+    let m: Value = res.json().await.unwrap();
+    assert_eq!(m["name"], "Radiance Music");
+    assert_eq!(m["start_url"], "/");
+    assert_eq!(m["display"], "standalone");
+    assert_eq!(m["icons"][0]["src"], "/assets/logo.svg");
+    let res = s.http.get(format!("{}/assets/player/nope.js", s.base)).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn listening_party() {
     let s = server(true).await;
     let owner = s.setup("Bassi").await;

@@ -16,6 +16,13 @@ const PARTY: &str = include_str!("../web/party.html");
 const CSS: &str = include_str!("../web/app.css");
 const JS: &str = include_str!("../web/app.js");
 const LOGO: &str = include_str!("../web/logo.svg");
+const SW: &str = include_str!("../web/sw.js");
+const MANIFEST: &str = include_str!("../web/manifest.webmanifest");
+const PLAYER_WASM_JS: &str = include_str!("../web/player/radiance_web.js");
+const PLAYER_WASM: &[u8] = include_bytes!("../web/player/radiance_web_bg.wasm");
+const PLAYER_WORKER: &str = include_str!("../web/player/worker.js");
+const PLAYER_WORKLET: &str = include_str!("../web/player/worklet.js");
+const PLAYER_JS: &str = include_str!("../web/player/player.js");
 
 /// The address links start with: RMS_PUBLIC_URL, else https://RMS_DOMAIN, else
 /// as the browser reached it (Caddy says whether that was https).
@@ -123,4 +130,27 @@ pub async fn asset(Path(name): Path<String>) -> Response {
         _ => return (StatusCode::NOT_FOUND, "no such file").into_response(),
     };
     ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache")], body).into_response()
+}
+
+/// The web player's files: its wasm engine and scripts.
+pub async fn player_asset(Path(name): Path<String>) -> Response {
+    const JS_KIND: &str = "text/javascript; charset=utf-8";
+    let headers = |kind: &'static str| [(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache")];
+    match name.as_str() {
+        "radiance_web.js" => (headers(JS_KIND), PLAYER_WASM_JS).into_response(),
+        "worker.js" => (headers(JS_KIND), PLAYER_WORKER).into_response(),
+        "worklet.js" => (headers(JS_KIND), PLAYER_WORKLET).into_response(),
+        "player.js" => (headers(JS_KIND), PLAYER_JS).into_response(),
+        "radiance_web_bg.wasm" => (headers("application/wasm"), PLAYER_WASM).into_response(),
+        _ => (StatusCode::NOT_FOUND, "no such file").into_response(),
+    }
+}
+
+/// The player's service worker (served from the root so it covers the site).
+pub async fn service_worker() -> Response {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], SW).into_response()
+}
+
+pub async fn manifest() -> Response {
+    ([(header::CONTENT_TYPE, "application/manifest+json"), (header::CACHE_CONTROL, "no-cache")], MANIFEST).into_response()
 }

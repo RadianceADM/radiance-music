@@ -1,0 +1,11 @@
+{
+  "name": "Radiance Music",
+  "short_name": "Radiance Music",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0C0A09",
+  "theme_color": "#0C0A09",
+  "icons": [
+    { "src": "/assets/logo.svg", "type": "image/svg+xml", "sizes": "any" }
+  ]
+}

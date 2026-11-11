@@ -233,6 +233,9 @@ pub fn router(app: Shared) -> Router {
         .route("/party", get(web::party_page))
         .route("/join/{code}", get(web::join_page))
         .route("/assets/{name}", get(web::asset))
+        .route("/assets/player/{name}", get(web::player_asset))
+        .route("/sw.js", get(web::service_worker))
+        .route("/manifest.webmanifest", get(web::manifest))
         // setup and people
         .route("/api/status", get(people::status))
         .route("/api/setup", post(people::setup))
