@@ -1334,12 +1334,11 @@ async fn a_device_code_signs_in_the_same_person_once() {
     let code = c["code"].as_str().unwrap().to_string();
     assert_eq!(code.len(), 9, "{code}");
     assert_eq!(code.as_bytes()[4], b'-');
-    assert!(c["expires_ms"].as_i64().unwrap() - now_ms() > 590_000);
-    // only the hash is kept
     let db = rusqlite::Connection::open(s.dir.join("data/server.db")).unwrap();
-    let stored: String = db.query_row("SELECT code_sha256 FROM device_codes", [], |r| r.get(0)).unwrap();
-    assert_eq!(stored.len(), 64);
-    assert!(!stored.contains(&code.replace('-', "")));
+    let (stored, created): (String, i64) = db.query_row("SELECT code_sha256, created_ms FROM device_codes", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(c["expires_ms"].as_i64().unwrap(), created + rms::people::DEVICE_CODE_MS);
+    // only the hash is kept
+    assert_eq!(stored, rms::auth::hash(&rms::auth::plain_code(&code)));
     // typed small, with spaces: the same code
     let typed = code.replace('-', " ").to_lowercase();
     let (st, j) = s.post("/api/join", None, json!({ "code": typed, "device_name": "Mika's iPhone Home Screen" })).await;
@@ -1389,4 +1388,33 @@ async fn a_removed_persons_code_is_refused() {
     s.post(&format!("/api/people/{mika_id}/revoke"), Some(&owner), json!({})).await;
     let (st, v) = s.post("/api/join", None, json!({ "code": c["code"] })).await;
     assert_eq!(st, StatusCode::GONE, "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_devices_pending_code_is_refused() {
+    let s = server(true).await;
+    let owner = s.setup("Bassi").await;
+    let (mika, _) = s.friend(&owner, "Mika").await;
+    let (_, me) = s.get("/api/me", Some(&mika)).await;
+    let (_, c) = s.post("/api/me/code", Some(&mika), json!({})).await;
+    let (st, _) = s.post(&format!("/api/devices/{}/revoke", me["device"]["id"]), Some(&owner), json!({})).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, v) = s.post("/api/join", None, json!({ "code": c["code"] })).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_device_code_clears_the_persons_old_rows() {
+    let s = server(true).await;
+    let owner = s.setup("Bassi").await;
+    let (_, first) = s.post("/api/me/code", Some(&owner), json!({})).await;
+    let (st, _) = s.post("/api/join", None, json!({ "code": first["code"] })).await;
+    assert_eq!(st, StatusCode::CREATED);
+    let db = rusqlite::Connection::open(s.dir.join("data/server.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute("UPDATE device_codes SET created_ms = created_ms - 600001", []).unwrap();
+    let (st, _) = s.post("/api/me/code", Some(&owner), json!({})).await;
+    assert_eq!(st, StatusCode::CREATED);
+    let rows: i64 = db.query_row("SELECT COUNT(*) FROM device_codes", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 1);
 }

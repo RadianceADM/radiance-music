@@ -239,7 +239,7 @@ pub async fn device_code(State(app): State<Shared>, who: Who) -> ApiResult<(Stat
     {
         let mut conn = app.db();
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM device_codes WHERE person_id = ?1 AND used_ms IS NULL", params![who.person])?;
+        tx.execute("DELETE FROM device_codes WHERE person_id = ?1 AND (used_ms IS NULL OR created_ms < ?2)", params![who.person, now - DEVICE_CODE_MS])?;
         tx.execute("INSERT INTO device_codes (code_sha256, person_id, created_ms) VALUES (?1, ?2, ?3)", params![auth::hash(&plain), who.person, now])?;
         tx.commit()?;
     }
@@ -415,7 +415,7 @@ pub async fn revoke_person(State(app): State<Shared>, Owner(_): Owner, Path(id):
 /// A device stops working: the owner removes any; a friend, their own (a lost phone).
 pub async fn revoke_device(State(app): State<Shared>, who: Who, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let person = {
-        let conn = app.db();
+        let mut conn = app.db();
         let found: Option<(i64, String)> = conn.query_row("SELECT d.person_id, p.role FROM devices d JOIN people p ON p.id = d.person_id WHERE d.id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         let Some((person, role)) = found else { return Err(not_found("There's no such device.")) };
         if !who.owner && person != who.person {
@@ -427,7 +427,11 @@ pub async fn revoke_device(State(app): State<Shared>, who: Who, Path(id): Path<i
                 return Err(conflict("That's your last device on the server: keep it, so you can still manage the server."));
             }
         }
-        conn.execute("UPDATE devices SET revoked_ms = ?1 WHERE id = ?2 AND revoked_ms IS NULL", params![now_ms(), id])?;
+        // one transaction: the device stops, and so do its person's pending sign-in codes
+        let tx = conn.transaction()?;
+        tx.execute("UPDATE devices SET revoked_ms = ?1 WHERE id = ?2 AND revoked_ms IS NULL", params![now_ms(), id])?;
+        tx.execute("DELETE FROM device_codes WHERE person_id = ?1 AND used_ms IS NULL", params![person])?;
+        tx.commit()?;
         person
     };
     app.party.recheck_listeners(&app);
