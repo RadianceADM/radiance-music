@@ -241,6 +241,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/setup", post(people::setup))
         .route("/api/join", post(people::join))
         .route("/api/me", get(people::me))
+        .route("/api/me/code", post(people::device_code))
         .route("/api/invites", get(people::invites).post(people::invite))
         .route("/api/invites/{code}", axum::routing::delete(people::take_back))
         .route("/api/people", get(people::people))

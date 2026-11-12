@@ -1323,3 +1323,70 @@ async fn a_removal_is_told_before_the_line_closes() {
         next_event(&mut ws, |v| v["type"] == "me").await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_code_signs_in_the_same_person_once() {
+    let s = server(true).await;
+    let owner = s.setup("Bassi").await;
+    let (mika, mika_id) = s.friend(&owner, "Mika").await;
+    let (st, c) = s.post("/api/me/code", Some(&mika), json!({})).await;
+    assert_eq!(st, StatusCode::CREATED, "{c}");
+    let code = c["code"].as_str().unwrap().to_string();
+    assert_eq!(code.len(), 9, "{code}");
+    assert_eq!(code.as_bytes()[4], b'-');
+    assert!(c["expires_ms"].as_i64().unwrap() - now_ms() > 590_000);
+    // only the hash is kept
+    let db = rusqlite::Connection::open(s.dir.join("data/server.db")).unwrap();
+    let stored: String = db.query_row("SELECT code_sha256 FROM device_codes", [], |r| r.get(0)).unwrap();
+    assert_eq!(stored.len(), 64);
+    assert!(!stored.contains(&code.replace('-', "")));
+    // typed small, with spaces: the same code
+    let typed = code.replace('-', " ").to_lowercase();
+    let (st, j) = s.post("/api/join", None, json!({ "code": typed, "device_name": "Mika's iPhone Home Screen" })).await;
+    assert_eq!(st, StatusCode::CREATED, "{j}");
+    let token = j["token"].as_str().unwrap().to_string();
+    let (_, me) = s.get("/api/me", Some(&token)).await;
+    assert_eq!(me["person"]["id"].as_i64().unwrap(), mika_id);
+    // once
+    let (st, _) = s.post("/api/join", None, json!({ "code": code })).await;
+    assert_eq!(st, StatusCode::GONE);
+    // the owner sees the new device under Mika
+    let (_, people) = s.get("/api/people", Some(&owner), ).await;
+    let mika_row = people["people"].as_array().unwrap().iter().find(|p| p["id"] == mika_id).unwrap().clone();
+    assert!(mika_row["devices"].as_array().unwrap().iter().any(|d| d["name"] == "Mika's iPhone Home Screen"), "{mika_row}");
+    // a new code replaces an earlier unused one
+    let (_, a) = s.post("/api/me/code", Some(&mika), json!({})).await;
+    let (_, b) = s.post("/api/me/code", Some(&mika), json!({})).await;
+    let (st, _) = s.post("/api/join", None, json!({ "code": a["code"] })).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = s.post("/api/join", None, json!({ "code": b["code"] })).await;
+    assert_eq!(st, StatusCode::CREATED);
+    // no token, no code
+    let (st, _) = s.post("/api/me/code", None, json!({})).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_code_expires_after_ten_minutes() {
+    let s = server(true).await;
+    let owner = s.setup("Bassi").await;
+    let (st, c) = s.post("/api/me/code", Some(&owner), json!({})).await;
+    assert_eq!(st, StatusCode::CREATED, "{c}");
+    let db = rusqlite::Connection::open(s.dir.join("data/server.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute("UPDATE device_codes SET created_ms = created_ms - 600001", []).unwrap();
+    let (st, v) = s.post("/api/join", None, json!({ "code": c["code"] })).await;
+    assert_eq!(st, StatusCode::GONE, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("expired"), "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_persons_code_is_refused() {
+    let s = server(true).await;
+    let owner = s.setup("Bassi").await;
+    let (mika, mika_id) = s.friend(&owner, "Mika").await;
+    let (_, c) = s.post("/api/me/code", Some(&mika), json!({})).await;
+    s.post(&format!("/api/people/{mika_id}/revoke"), Some(&owner), json!({})).await;
+    let (st, v) = s.post("/api/join", None, json!({ "code": c["code"] })).await;
+    assert_eq!(st, StatusCode::GONE, "{v}");
+}

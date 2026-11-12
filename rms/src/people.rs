@@ -17,6 +17,10 @@ use crate::{bad, conflict, forbidden, not_found, now_ms, web, ApiError, ApiResul
 const KEY_MISSING: &str = "Type the setup key first. It's the key you typed when deploying; if you didn't type one: Hostinger → Docker Manager → your project → Logs, or the file setup-key.txt in the server's data.";
 const KEY_WRONG: &str = "That setup key isn't right. It's the key you typed when deploying; if you didn't type one: Hostinger → Docker Manager → your project → Logs, or the file setup-key.txt in the server's data.";
 
+/// A sign-in code for a person's own second device (an iPhone Home Screen app
+/// can't share the browser's sign-in) works for this long, once.
+pub const DEVICE_CODE_MS: i64 = 600_000;
+
 /// Names are kept short (they show on every friend's screen).
 const MOST_NAME: usize = 40;
 
@@ -150,14 +154,13 @@ pub async fn join(State(app): State<Shared>, Json(body): Json<JoinBody>) -> ApiR
         let expired = found.as_ref().is_some_and(|f| f.1.is_none() && now - f.6 > INVITE_MS);
         let found = found.map(|(a, b, c, d, e, f, _)| (a, b, c, d, e, f));
         match found {
-            None => Err(not_found("That invite code isn't right. Check it, or ask the server's owner for a new one.")),
+            None => join_with_device_code(&mut conn, &code, &device_name, &token, now),
             Some(_) if expired => Err(ApiError(StatusCode::GONE, "That invite expired: invites last 7 days. Ask the server's owner for a new one.".into())),
             Some((_, Some(_), ..)) => Err(ApiError(StatusCode::GONE, "That invite was used already: each one works once. Ask the server's owner for a new one.".into())),
             Some((_, _, Some(_), ..)) | Some((.., Some(_))) => Err(ApiError(StatusCode::GONE, "The owner took that invite back. Ask them for a new one.".into())),
             Some((person, None, None, name, role, None)) => {
                 let tx = conn.transaction()?;
-                tx.execute("INSERT INTO devices (person_id, name, token_sha256, created_ms, seen_ms) VALUES (?1, ?2, ?3, ?4, ?4)", params![person, device_name, auth::hash(&token), now])?;
-                let device = tx.last_insert_rowid();
+                let device = make_device(&tx, person, &device_name, &token, now)?;
                 tx.execute("UPDATE invites SET used_ms = ?1, device_id = ?2 WHERE code = ?3", params![now, device, code])?;
                 tx.commit()?;
                 Ok((person, name, role, device))
@@ -182,6 +185,65 @@ pub async fn join(State(app): State<Shared>, Json(body): Json<JoinBody>) -> ApiR
             "server": { "name": app.server_name(), "id": app.server_id() },
         })),
     ))
+}
+
+/// A new device for a person, with its token's hash (the token itself is never kept).
+fn make_device(tx: &rusqlite::Transaction, person: i64, device_name: &str, token: &str, now: i64) -> rusqlite::Result<i64> {
+    tx.execute("INSERT INTO devices (person_id, name, token_sha256, created_ms, seen_ms) VALUES (?1, ?2, ?3, ?4, ?4)", params![person, device_name, auth::hash(token), now])?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// No invite has that code: it may be a device code (see `device_code`). The
+/// same refusals as an invite; the caller adds the wait after a wrong guess.
+fn join_with_device_code(conn: &mut rusqlite::Connection, code: &str, device_name: &str, token: &str, now: i64) -> Result<(i64, String, String, i64), ApiError> {
+    let sha = auth::hash(code);
+    #[allow(clippy::type_complexity)]
+    let found: Option<(i64, Option<i64>, i64, String, String, Option<i64>)> = conn
+        .query_row(
+            "SELECT c.person_id, c.used_ms, c.created_ms, p.name, p.role, p.revoked_ms FROM device_codes c JOIN people p ON p.id = c.person_id WHERE c.code_sha256 = ?1",
+            params![sha],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .optional()?;
+    let Some((person, used, created, name, role, revoked)) = found else {
+        return Err(not_found("That invite code isn't right. Check it, or ask the server's owner for a new one."));
+    };
+    let used_already = || ApiError(StatusCode::GONE, "That invite was used already: each one works once. Ask the server's owner for a new one.".into());
+    if used.is_none() && now - created > DEVICE_CODE_MS {
+        return Err(ApiError(StatusCode::GONE, "That invite expired: a sign-in code works for 10 minutes. Make a new one on your other device.".into()));
+    }
+    if used.is_some() {
+        return Err(used_already());
+    }
+    if revoked.is_some() {
+        return Err(ApiError(StatusCode::GONE, "The owner took that invite back. Ask them for a new one.".into()));
+    }
+    let tx = conn.transaction()?;
+    // claim it first, and only while unused: two joins at once can't both win
+    let claimed = tx.execute("UPDATE device_codes SET used_ms = ?1 WHERE code_sha256 = ?2 AND used_ms IS NULL", params![now, sha])?;
+    if claimed != 1 {
+        return Err(used_already());
+    }
+    let device = make_device(&tx, person, device_name, token, now)?;
+    tx.execute("UPDATE device_codes SET device_id = ?1 WHERE code_sha256 = ?2", params![device, sha])?;
+    tx.commit()?;
+    Ok((person, name, role, device))
+}
+
+/// POST /api/me/code: a one-time code (8 letters, 10 minutes) for this
+/// person's own next device. Only its hash is kept; an earlier unused code of
+/// theirs is dropped.
+pub async fn device_code(State(app): State<Shared>, who: Who) -> ApiResult<(StatusCode, Json<Value>)> {
+    let plain: String = auth::new_code().chars().take(8).collect();
+    let now = now_ms();
+    {
+        let mut conn = app.db();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM device_codes WHERE person_id = ?1 AND used_ms IS NULL", params![who.person])?;
+        tx.execute("INSERT INTO device_codes (code_sha256, person_id, created_ms) VALUES (?1, ?2, ?3)", params![auth::hash(&plain), who.person, now])?;
+        tx.commit()?;
+    }
+    Ok((StatusCode::CREATED, Json(json!({ "code": auth::show_code(&plain), "expires_ms": now + DEVICE_CODE_MS }))))
 }
 
 /// Who this device is.

@@ -24,6 +24,13 @@ CREATE TABLE IF NOT EXISTS invites (
   device_id INTEGER,
   revoked_ms INTEGER
 );
+CREATE TABLE IF NOT EXISTS device_codes (
+  code_sha256 TEXT PRIMARY KEY,    -- a person's one-time sign-in code for their next device; only its hash is kept
+  person_id INTEGER NOT NULL REFERENCES people(id),
+  created_ms INTEGER NOT NULL,
+  used_ms INTEGER,
+  device_id INTEGER
+);
 CREATE TABLE IF NOT EXISTS devices (
   id INTEGER PRIMARY KEY,
   person_id INTEGER NOT NULL REFERENCES people(id),
