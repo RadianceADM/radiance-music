@@ -122,6 +122,26 @@ API (Bearer music token, JSON, never cached, its own throttle, **not** behind `M
   computer; playlist made offline on the phone → appears after Wi-Fi returns; screenshots at laptop, tablet,
   phone sizes.
 
+## Calls made after the builder check (mine, 2026-12-17; the owner can overrule)
+
+- **Old likes get times on first sync:** the local `liked` table has only a place. A one-off local migration
+  gives each existing like `liked_at_ms` = migration time − its place (ms), so newest-first order is kept;
+  `set_liked`'s rewrite of the whole list becomes per-row changes. Same on the phone and iPhone.
+- **Order and re-likes:** Liked Songs order = `liked_at_ms` descending on every device. A re-like takes a fresh
+  time. A row's state is decided by its latest event: liked if `liked_at_ms` > `gone_at_ms`, else gone.
+- **Device clocks:** each sync reads the server's `Date` and keeps the device's offset; change times are sent in
+  server time (device time + offset). The server still clamps to its now + 1 min. A device whose clock is wrong
+  in the past can't make an old like beat a newer unlike.
+- **Local playlists get `uid` + `changed_at`** in a one-off migration (UUIDs for the existing ones).
+- **Windows beta:** its sign-in already comes from the engine through `ffi` (`sign_in_url`), so sync is one Rust
+  implementation; the beta adds only its Settings row.
+- **The ratings switch:** sign-in, `me`, sign-out and the new library routes come out from behind
+  `MusicFeedbackOn`; only sending ratings stays behind it.
+- **iPhone sign-in:** if it uses a `radiancemusic://` callback, the admin card also lets `/music/sign-in` hand
+  its one-time code to that address (PKCE as the computer).
+- **A server's song:** the synced track JSON carries the server's id and name, so another device can say
+  "On NAME's server".
+
 ## Left to the builder
 
 Table/column names, batch sizes, retry timing, exact copy (English + Filipino), the iPhone sign-in choice.

@@ -106,6 +106,20 @@ picks the cleaner one at equal CPU; the voice uses PSOLA either way (best for on
   batch): measured delay on ASIO, a recording made and played back, screenshots of Sing view at three sizes.
 - The owner sings a song and judges the sound: that is the "done" check.
 
+## Calls made after the builder check (mine, 2026-12-17; the owner can overrule)
+
+- **Delay:** the 20 ms is the sound path (mic in → ear) on ASIO and is firm. The pitch estimate may trail the
+  sound (the shifter uses the last estimate), so correction reacts within ~20–30 ms on low voices; the
+  audio itself is never held back for it. WASAPI and PipeWire: as low as the driver allows, shown in Settings.
+- **The guide voice:** Sing starts with the vocals off and a Guide voice slider (off → full), like the phone's
+  press-and-slide. The recording = your voice + the music as heard (the guide at its level, transposed if so).
+- **Delay used for score and recording:** from the driver's reported in + out latency, plus a "Line up my
+  voice" nudge (± 100 ms) in Settings › Microphone; no loopback cable needed.
+- **Linux:** in scope and checked on the laptop with any mic (light GUI test); ribs03 is the done-check.
+- **ASIO missing or unusable:** WASAPI only for the first version, with the delay it gets, said in Settings.
+- **Speakers vs headphones:** asked once on the first Sing ("Headphones" / "Speakers"); Speakers starts with
+  Hear myself off.
+
 ## Left to the builder
 
 Block sizes, the DSP algorithms' details within the targets above, the score's weights, file layout of the
