@@ -1,6 +1,7 @@
-//! The voice's chain in Sing: gate → low cut (100 Hz) → pitch → auto-tune (the shifter) → reverb → gain. It works
+//! The voice's chain in Sing: howl guard → gate → low cut (100 Hz) → pitch → auto-tune (the shifter) → reverb → gain. It works
 //! on the mic's blocks in place; nothing waits for a pitch estimate (the shifter follows the last one).
 
+use super::howl::{HowlGuard, HowlState};
 use super::key::Scale;
 use super::pitch::{hz_to_midi, Pitch, PitchTracker};
 use super::shift::Shifter;
@@ -29,6 +30,8 @@ impl Default for VoiceSettings {
 
 pub struct VoiceChain {
     rate: f32,
+    howl: HowlGuard,
+    howl_now: HowlState,
     tracker: PitchTracker,
     low_cut: Cut,
     gate: f32,
@@ -55,6 +58,8 @@ impl VoiceChain {
     pub fn new(rate: u32) -> Self {
         VoiceChain {
             rate: rate as f32,
+            howl: HowlGuard::new(rate),
+            howl_now: HowlState::Quiet,
             tracker: PitchTracker::new(rate),
             low_cut: Cut::new(true, 100.0, rate as f64),
             gate: 0.0,
@@ -75,6 +80,8 @@ impl VoiceChain {
             return self.last;
         }
         let dt = mono.len() as f32 / self.rate;
+        // first: the howl guard (speakers heard back)
+        self.howl_now = self.howl.process(mono);
         // gate: opens at once, closes over ~50 ms
         let rms = (mono.iter().map(|v| v * v).sum::<f32>() / mono.len() as f32).sqrt();
         let want = if rms > GATE_OPEN { 1.0 } else { 0.0 };
@@ -136,6 +143,11 @@ impl VoiceChain {
             *v = y * gain;
         }
         pitch
+    }
+
+    /// What the howl guard is doing.
+    pub fn howl(&self) -> HowlState {
+        self.howl_now
     }
 
     /// The chain's own delay (samples).

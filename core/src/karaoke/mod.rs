@@ -4,6 +4,7 @@
 //! SPDX-License-Identifier: GPL-3.0-or-later
 
 pub mod guide;
+pub mod howl;
 pub mod key;
 pub mod pitch;
 pub mod shift;
