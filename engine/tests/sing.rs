@@ -200,3 +200,19 @@ fn seek_keeps_voice_flowing() {
     }
     assert!(longest <= 480, "a gap of {longest} samples");
 }
+
+#[test]
+fn transpose_moves_the_playing_song() {
+    let _g = setup();
+    radiance_engine::karaoke::transpose::set_transpose(3);
+    let bytes = play_song(&base().join("transposed.raw"), 2.0, &[]);
+    radiance_engine::karaoke::transpose::set_transpose(0);
+    // left channel, past the start
+    let left: Vec<f32> = bytes.chunks_exact(8).map(|f| f32::from_le_bytes([f[0], f[1], f[2], f[3]])).skip(22_050).collect();
+    assert!(left.len() > 30_000, "{} frames", left.len());
+    let ups: Vec<f32> = left.windows(2).enumerate().filter(|(_, w)| w[0] < 0.0 && w[1] >= 0.0).map(|(i, w)| i as f32 + w[0] / (w[0] - w[1])).collect();
+    let hz = (ups.len() - 1) as f32 * 44_100.0 / (ups[ups.len() - 1] - ups[0]);
+    // the song's 330 Hz up 3 semitones: 392.4 Hz
+    let cents = 1200.0 * (hz / (330.0 * 2f32.powf(0.25))).log2();
+    assert!(cents.abs() <= 5.0, "{hz} Hz, {cents} cents");
+}

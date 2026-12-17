@@ -979,7 +979,7 @@ impl Player {
         let w = if whole.is_some() && all_up { 1.0 } else { 0.0 };
         let rate = rate.map(|r| format!(",rate={r}")).unwrap_or_default();
         let mut desc = format!(
-            "audiomixer name=mix ! audioconvert ! audio/x-raw,format=F32LE{rate} ! identity name=fx ! identity name=keeper ! volume name=master ! audioconvert ! {}{}{} name=sound ",
+            "audiomixer name=mix ! audioconvert ! audio/x-raw,format=F32LE{rate} ! identity name=fx ! identity name=transpose ! identity name=keeper ! volume name=master ! audioconvert ! {}{}{} name=sound ",
             if live && test_stuck() { "valve drop=true ! " } else { "" },
             if record.is_some() { "audio/x-raw,format=F32LE,channels=2 ! " } else { "" },
             // recording: in real time, its samples go into the file (below)
@@ -1008,6 +1008,10 @@ impl Player {
         // the Mixer's effects, before the make-up gain and limiter (they catch the reverb's peaks too)
         if let Some(fx) = pipeline.by_name("fx") {
             crate::fx::listen(&fx);
+        }
+        // Sing's Transpose (0: untouched), before the limiter
+        if let Some(t) = pipeline.by_name("transpose") {
+            crate::karaoke::transpose::listen(&t);
         }
         if let Some(keeper) = pipeline.by_name("keeper") {
             keep.clone().listen(&keeper);
