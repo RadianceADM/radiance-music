@@ -856,6 +856,63 @@ pub fn forget_sing_recording(file: &str) {
     write(|c| c.execute("DELETE FROM sing_recordings WHERE file = ?1", params![file]).map(|_| ()));
 }
 
+// ------------------------------------------------------------------ a database of its own (tests, two devices)
+
+/// A database apart from the app's own, in memory: what a second device would keep (the sync tests).
+pub struct Store(Connection);
+
+impl Store {
+    pub fn memory() -> Store {
+        let c = Connection::open_in_memory().expect("an in-memory database");
+        c.execute_batch(SCHEMA).expect("schema");
+        upgrade(&c).expect("upgrade");
+        Store(c)
+    }
+    pub fn set_liked(&self, liked: &[Track]) {
+        put_liked(&self.0, liked).expect("liked");
+    }
+    pub fn liked(&self) -> Vec<Track> {
+        let mut q = self.0.prepare("SELECT track FROM liked ORDER BY place").expect("query");
+        q.query_map([], |r| r.get::<_, String>(0)).expect("rows").filter_map(|r| r.ok().and_then(track)).collect()
+    }
+    pub fn create_playlist(&self, name: &str) -> i64 {
+        create_playlist_in(&self.0, name).expect("playlist")
+    }
+    pub fn rename_playlist(&self, id: i64, name: &str) {
+        rename_playlist_in(&self.0, id, name).expect("rename");
+    }
+    pub fn add_to_playlist(&self, id: i64, t: &Track) -> bool {
+        add_to_playlist_in(&self.0, id, t).expect("add")
+    }
+    pub fn delete_playlist(&self, id: i64) {
+        delete_playlist_in(&self.0, id).expect("delete");
+    }
+    /// (uid, name, song keys in order) of each playlist.
+    pub fn playlists(&self) -> Vec<(String, String, Vec<String>)> {
+        let mut q = self.0.prepare("SELECT id, uid, name FROM playlists ORDER BY created, id").expect("query");
+        let rows: Vec<(i64, String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).expect("rows").filter_map(|r| r.ok()).collect();
+        rows.into_iter().map(|(id, uid, name)| (uid, name, songs_of(&self.0, id).unwrap_or_default().into_iter().map(|s| s.0).collect())).collect()
+    }
+    pub fn unsent(&self) -> (Vec<LikeRow>, Vec<PlaylistRow>) {
+        unsent_in(&self.0).unwrap_or_default()
+    }
+    pub fn mark_sent(&self, likes: &[LikeRow], lists: &[PlaylistRow]) {
+        mark_sent_in(&self.0, likes, lists).expect("mark");
+    }
+    pub fn apply_like(&self, r: &LikeRow) -> RemoteLike {
+        apply_like_in(&self.0, r).expect("apply like")
+    }
+    pub fn apply_playlist(&self, r: &PlaylistRow) -> bool {
+        apply_playlist_in(&self.0, r).expect("apply playlist")
+    }
+    pub fn meta(&self, name: &str) -> i64 {
+        self.0.query_row("SELECT value FROM meta WHERE name = ?1", params![name], |r| r.get::<_, String>(0)).optional().ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0)
+    }
+    pub fn set_meta(&self, name: &str, v: i64) {
+        self.0.execute("INSERT OR REPLACE INTO meta (name, value) VALUES (?1, ?2)", params![name, v.to_string()]).expect("meta");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

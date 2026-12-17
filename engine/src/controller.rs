@@ -25,6 +25,7 @@ use radiance_core::trouble::{self, After};
 use radiance_core::words::{self, Kind};
 
 use crate::liking::{self, Like};
+use radiance_core::library_sync::{LikeRow, PlaylistRow};
 use crate::lyrics::{Line, Lyrics};
 use crate::player::{Event, Player};
 use crate::playing::{self, Streams};
@@ -554,6 +555,24 @@ fn with_engine(epoch: u64, f: impl FnOnce(&Rc<Engine>)) {
     if let Some(e) = ENGINE.with(|x| x.borrow().clone()).filter(|e| e.epoch == epoch) {
         f(&e);
     }
+}
+
+/// Starts the account sync's worker (once per process): what it brings is applied on the engine's thread, by
+/// whichever engine runs then; it waits for that to finish (false: no engine, nothing applied, tried again later).
+fn start_sync() {
+    crate::sync::start(Box::new(|likes, lists| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let epoch = EPOCH.load(Ordering::SeqCst);
+        let job: Job = Box::new(move || {
+            let mut done = false;
+            with_engine(epoch, |e| {
+                e.apply_remote(likes, lists);
+                done = true;
+            });
+            let _ = tx.send(done);
+        });
+        host().try_send(job).is_ok() && rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false)
+    }));
 }
 
 impl Controller {
@@ -1573,6 +1592,9 @@ struct Engine {
     queue: RefCell<Queue>,
     /// The song playing (its saved copy, when there is one).
     current: RefCell<Option<Track>>,
+    /// Songs unliked on another device while playing here: their saved copies go to the Trash once
+    /// another song starts (#1757).
+    unsave_later: RefCell<Vec<Track>>,
     play_gen: Cell<u64>,
     kbps: Cell<u32>,
     /// Last time's song, picked up paused: Play starts it from `restore_at`.
@@ -1694,6 +1716,7 @@ impl Engine {
             streams: RefCell::default(),
             queue: RefCell::default(),
             current: RefCell::default(),
+            unsave_later: RefCell::default(),
             play_gen: Cell::new(0),
             kbps: Cell::new(0),
             restored: Cell::new(false),
@@ -1768,6 +1791,7 @@ impl Engine {
         }
         *self.liked.borrow_mut() = crate::db::liked();
         *self.counts.borrow_mut() = crate::db::counts();
+        start_sync();
         let me = Rc::downgrade(self);
         match Player::new(move |ev| {
             if let Some(e) = me.upgrade() {
@@ -1846,6 +1870,7 @@ impl Engine {
         self.queue.borrow_mut().set_tracks(s.queue, s.index);
         let t = playing::saved_copy(&self.liked.borrow(), &t);
         *self.current.borrow_mut() = Some(t.clone());
+        self.unsave_waiting();
         self.restored.set(true);
         self.restore_at.set((s.position > 1.0).then_some(s.position));
         self.position.set(s.position);
@@ -2016,6 +2041,7 @@ impl Engine {
         self.kbps.set(0);
         self.position.set(self.restore_at.get().unwrap_or(0.0));
         *self.current.borrow_mut() = Some(t.clone());
+        self.unsave_waiting();
         if self.switching.borrow().as_ref().is_some_and(|(_, _, key)| *key != t.key()) {
             self.switching.replace(None); // another song picked since the switch
         }
@@ -2393,6 +2419,58 @@ impl Engine {
                 e.publish_home();
             },
         );
+    }
+
+    /// What changed on the account (#1757), applied here as a change made here would be: a song liked elsewhere is
+    /// saved as liking it here saves it; one unliked elsewhere goes to the Trash (after it stops playing).
+    fn apply_remote(self: &Rc<Self>, likes: Vec<LikeRow>, lists: Vec<PlaylistRow>) {
+        let (mut added, mut removed) = (Vec::new(), Vec::new());
+        for l in &likes {
+            match crate::db::apply_remote_like(l) {
+                crate::db::RemoteLike::Added(t) => added.push(t),
+                crate::db::RemoteLike::Removed(t) => removed.push(t),
+                crate::db::RemoteLike::Same => {}
+            }
+        }
+        let mut lists_changed = false;
+        for p in &lists {
+            lists_changed |= crate::db::apply_remote_playlist(p);
+        }
+        if !added.is_empty() || !removed.is_empty() {
+            *self.liked.borrow_mut() = crate::db::liked();
+            for t in added {
+                let missing = t.file.as_ref().is_none_or(|f| !std::path::Path::new(f).exists());
+                let saves = crate::library::saves(&t) || (t.source == Source::YouTube && crate::servers::any_joined());
+                if missing && saves {
+                    self.save_liked(t);
+                }
+            }
+            let playing = self.current.borrow().as_ref().map(|t| t.key());
+            for gone in removed {
+                if playing.as_deref() == Some(gone.key().as_str()) {
+                    self.unsave_later.borrow_mut().push(gone);
+                } else {
+                    self.bg(move || crate::library::unsave(&gone), |_, _| {});
+                }
+            }
+            self.liked_changed();
+        }
+        if lists_changed {
+            self.shared.tell(Change::Playlists);
+        }
+    }
+
+    /// Saved copies of songs unliked elsewhere, waiting for another song to start: to the Trash now, unless liked
+    /// again meanwhile or still the one playing.
+    fn unsave_waiting(&self) {
+        let playing = self.current.borrow().as_ref().map(|t| t.key());
+        let liked: HashSet<String> = self.liked.borrow().iter().map(|t| t.key()).collect();
+        let mut waiting = self.unsave_later.borrow_mut();
+        let (now, later): (Vec<Track>, Vec<Track>) = waiting.drain(..).filter(|t| !liked.contains(&t.key())).partition(|t| playing.as_deref() != Some(t.key().as_str()));
+        *waiting = later;
+        if !now.is_empty() {
+            self.bg(move || now.iter().for_each(crate::library::unsave), |_, _| {});
+        }
     }
 
     /// Liked Songs changed: it, the bar's heart, Home's row and Search's own matches.
@@ -3825,6 +3903,7 @@ impl Engine {
                     p.stop();
                 }
                 *self.current.borrow_mut() = None;
+                self.unsave_waiting();
                 self.publish_now();
             }
             Some(queue::Removed::Before | queue::Removed::After) => {}
@@ -4290,6 +4369,7 @@ impl Engine {
         self.restore_at.set(None);
         self.ran_out.set(false);
         *self.current.borrow_mut() = Some(t.clone());
+        self.unsave_waiting();
         self.switching.replace(None);
         self.load_lyrics(&t, gen);
         self.note_played(&t);

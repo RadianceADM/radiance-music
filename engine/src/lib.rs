@@ -47,6 +47,7 @@ pub mod firewall;
 pub mod setup;
 pub mod share;
 pub mod sources;
+pub mod sync;
 pub mod spleeter;
 pub mod split;
 pub mod storage;
