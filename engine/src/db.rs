@@ -16,6 +16,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::track::Track;
+use radiance_core::library_sync::{merge_like, merge_playlist, LikeRow, PlaylistRow};
 
 static DB: Mutex<Option<Connection>> = Mutex::new(None);
 
@@ -53,6 +54,10 @@ fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
 fn shot() -> bool {
     std::env::var_os("RADIANCE_SHOT").is_some()
 }
@@ -63,6 +68,7 @@ fn open() -> rusqlite::Result<Connection> {
     c.busy_timeout(Duration::from_secs(3))?;
     c.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
     c.execute_batch(SCHEMA)?;
+    upgrade(&c)?;
     read_json(&c)?;
     Ok(c)
 }
@@ -128,13 +134,97 @@ fn read_json(c: &Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+/// Liked Songs as `liked` says, newest first. Each change is remembered for syncing (#1757): a song newly in the
+/// list gets the time it was liked, a song gone from it leaves its unlike in `liked_gone`; both wait to be sent.
 fn put_liked(c: &Connection, liked: &[Track]) -> rusqlite::Result<()> {
+    let mut known: std::collections::HashMap<String, (i64, i64)> = std::collections::HashMap::new();
+    {
+        let mut q = c.prepare("SELECT key, COALESCE(liked_at, 0), sent FROM liked")?;
+        for r in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
+            let (k, at, sent) = r?;
+            known.insert(k, (at, sent));
+        }
+    }
+    let now = now_ms();
+    let keep: std::collections::HashSet<String> = liked.iter().map(|t| t.key()).collect();
+    for (key, _) in known.iter().filter(|(k, _)| !keep.contains(*k)) {
+        c.execute(
+            "INSERT OR REPLACE INTO liked_gone (key, track, gone_at, sent) SELECT key, track, ?2, 0 FROM liked WHERE key = ?1",
+            params![key, now],
+        )?;
+    }
     c.execute("DELETE FROM liked", [])?;
-    let mut add = c.prepare("INSERT OR REPLACE INTO liked (key, place, title, artist, album, track) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+    let mut add = c.prepare("INSERT OR REPLACE INTO liked (key, place, title, artist, album, track, liked_at, sent) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
+    let mut fresh_ones = 0;
     for (i, t) in liked.iter().enumerate() {
-        add.execute(params![t.key(), i as i64, t.title, t.artist, t.album, json(t)])?;
+        let key = t.key();
+        let (at, sent) = match known.get(&key) {
+            Some(&(at, sent)) => (at, sent),
+            None => {
+                fresh_ones += 1;
+                c.execute("DELETE FROM liked_gone WHERE key = ?1", params![key])?;
+                (now - (fresh_ones - 1), 0)
+            }
+        };
+        add.execute(params![key, i as i64, t.title, t.artist, t.album, json(t), at, sent])?;
+    }
+    if fresh_ones > 0 || known.len() != liked.len() {
+        changed();
     }
     Ok(())
+}
+
+/// Adds what syncing needs to a database from before it (#1757); safe to run again. Likes kept before get times
+/// in their order (newest first), playlists an id and a change time; all wait to be sent once signed in.
+fn upgrade(c: &Connection) -> rusqlite::Result<()> {
+    let has = |table: &str, column: &str| -> rusqlite::Result<bool> {
+        let mut q = c.prepare(&format!("PRAGMA table_info({table})"))?;
+        let names: Vec<String> = q.query_map([], |r| r.get::<_, String>(1))?.filter_map(|r| r.ok()).collect();
+        Ok(names.iter().any(|n| n == column))
+    };
+    let tx = c.unchecked_transaction()?;
+    if !has("liked", "liked_at")? {
+        tx.execute_batch("ALTER TABLE liked ADD COLUMN liked_at INTEGER; ALTER TABLE liked ADD COLUMN sent INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !has("playlists", "uid")? {
+        tx.execute_batch("ALTER TABLE playlists ADD COLUMN uid TEXT; ALTER TABLE playlists ADD COLUMN changed_at INTEGER; ALTER TABLE playlists ADD COLUMN sent INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS liked_gone (key TEXT PRIMARY KEY, track TEXT NOT NULL, gone_at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE IF NOT EXISTS playlists_gone (uid TEXT PRIMARY KEY, name TEXT NOT NULL, gone_at INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0);
+         CREATE UNIQUE INDEX IF NOT EXISTS playlists_by_uid ON playlists (uid);",
+    )?;
+    let missing: Vec<i64> = {
+        let mut q = tx.prepare("SELECT place FROM liked WHERE liked_at IS NULL ORDER BY place")?;
+        let v = q.query_map([], |r| r.get::<_, i64>(0))?.filter_map(|r| r.ok()).collect();
+        v
+    };
+    if !missing.is_empty() {
+        let now = now_ms();
+        let times = radiance_core::library_sync::backfill_times(missing.len(), now);
+        for (place, at) in missing.iter().zip(times) {
+            tx.execute("UPDATE liked SET liked_at = ?2, sent = 0 WHERE place = ?1 AND liked_at IS NULL", params![place, at])?;
+        }
+    }
+    let lists: Vec<(i64, i64)> = {
+        let mut q = tx.prepare("SELECT id, created FROM playlists WHERE uid IS NULL")?;
+        let v = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?.filter_map(|r| r.ok()).collect();
+        v
+    };
+    for (id, created) in lists {
+        tx.execute("UPDATE playlists SET uid = ?2, changed_at = ?3, sent = 0 WHERE id = ?1", params![id, uuid_v4(), created * 1000])?;
+    }
+    tx.commit()
+}
+
+/// A random id for a playlist (UUID version 4), the same on every device it reaches.
+pub fn uuid_v4() -> String {
+    let mut b = [0u8; 16];
+    let _ = getrandom::fill(&mut b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
 // ------------------------------------------------------------------ liked songs
@@ -309,23 +399,47 @@ pub fn create_playlist(name: &str) -> Option<i64> {
     if shot() {
         return None;
     }
-    with(|c| {
-        c.execute("INSERT INTO playlists (name, created) VALUES (?1, ?2)", params![name, now()])?;
-        Ok(c.last_insert_rowid())
-    })
+    with(|c| create_playlist_in(c, name))
+}
+
+fn create_playlist_in(c: &Connection, name: &str) -> rusqlite::Result<i64> {
+    c.execute("INSERT INTO playlists (name, created, uid, changed_at, sent) VALUES (?1, ?2, ?3, ?4, 0)", params![name, now(), uuid_v4(), now_ms()])?;
+    let id = c.last_insert_rowid();
+    changed();
+    Ok(id)
+}
+
+/// A playlist was changed here: its change time, waiting to be sent (#1757).
+fn touch_playlist(c: &Connection, id: i64) -> rusqlite::Result<()> {
+    c.execute("UPDATE playlists SET changed_at = MAX(?2, COALESCE(changed_at, 0) + 1), sent = 0 WHERE id = ?1", params![id, now_ms()])?;
+    changed();
+    Ok(())
 }
 
 pub fn rename_playlist(id: i64, name: &str) {
-    write(|c| c.execute("UPDATE playlists SET name = ?2 WHERE id = ?1", params![id, name]).map(|_| ()));
+    write(|c| rename_playlist_in(c, id, name));
+}
+
+fn rename_playlist_in(c: &Connection, id: i64, name: &str) -> rusqlite::Result<()> {
+    c.execute("UPDATE playlists SET name = ?2 WHERE id = ?1", params![id, name])?;
+    touch_playlist(c, id)
 }
 
 pub fn delete_playlist(id: i64) {
-    write(|c| {
-        let tx = c.unchecked_transaction()?;
-        tx.execute("DELETE FROM playlist_songs WHERE playlist = ?1", params![id])?;
-        tx.execute("DELETE FROM playlists WHERE id = ?1", params![id])?;
-        tx.commit()
-    });
+    write(|c| delete_playlist_in(c, id));
+}
+
+fn delete_playlist_in(c: &Connection, id: i64) -> rusqlite::Result<()> {
+    let tx = c.unchecked_transaction()?;
+    tx.execute(
+        "INSERT OR REPLACE INTO playlists_gone (uid, name, gone_at, sent) SELECT uid, name, ?2, 0 FROM playlists WHERE id = ?1 AND uid IS NOT NULL",
+        params![id, now_ms()],
+    )?;
+    tx.execute("DELETE FROM playlist_songs WHERE playlist = ?1", params![id])?;
+    tx.execute("DELETE FROM playlists WHERE id = ?1", params![id])?;
+    tx.commit()?;
+    changed();
+    Ok(())
 }
 
 /// Adds a song at the end (once: a song already there stays where it is). True if added.
@@ -333,16 +447,252 @@ pub fn add_to_playlist(id: i64, t: &Track) -> bool {
     if shot() {
         return false;
     }
-    with(|c| {
-        let next: i64 = c.query_row("SELECT COALESCE(MAX(place), -1) + 1 FROM playlist_songs WHERE playlist = ?1", params![id], |r| r.get(0))?;
-        let n = c.execute("INSERT OR IGNORE INTO playlist_songs (playlist, place, key, track) VALUES (?1, ?2, ?3, ?4)", params![id, next, t.key(), json(t)])?;
-        Ok(n > 0)
-    })
-    .unwrap_or(false)
+    with(|c| add_to_playlist_in(c, id, t)).unwrap_or(false)
+}
+
+fn add_to_playlist_in(c: &Connection, id: i64, t: &Track) -> rusqlite::Result<bool> {
+    let next: i64 = c.query_row("SELECT COALESCE(MAX(place), -1) + 1 FROM playlist_songs WHERE playlist = ?1", params![id], |r| r.get(0))?;
+    let n = c.execute("INSERT OR IGNORE INTO playlist_songs (playlist, place, key, track) VALUES (?1, ?2, ?3, ?4)", params![id, next, t.key(), json(t)])?;
+    if n > 0 {
+        touch_playlist(c, id)?;
+    }
+    Ok(n > 0)
 }
 
 pub fn remove_from_playlist(id: i64, key: &str) {
-    write(|c| c.execute("DELETE FROM playlist_songs WHERE playlist = ?1 AND key = ?2", params![id, key]).map(|_| ()));
+    write(|c| {
+        if c.execute("DELETE FROM playlist_songs WHERE playlist = ?1 AND key = ?2", params![id, key])? > 0 {
+            touch_playlist(c, id)?;
+        }
+        Ok(())
+    });
+}
+
+// ------------------------------------------------------------------ syncing with the account (#1757)
+
+/// What a song from the account did here.
+#[derive(Debug)]
+pub enum RemoteLike {
+    /// Now in Liked Songs (liked on another device).
+    Added(Track),
+    /// Taken out of Liked Songs (unliked on another device).
+    Removed(Track),
+    Same,
+}
+
+static ON_CHANGE: Mutex<Option<fn()>> = Mutex::new(None);
+
+/// What to call after a change made here (the sync worker arms its send).
+pub fn on_local_change(f: fn()) {
+    if let Ok(mut g) = ON_CHANGE.lock() {
+        *g = Some(f);
+    }
+}
+
+fn changed() {
+    if let Some(f) = ON_CHANGE.lock().ok().and_then(|g| *g) {
+        f();
+    }
+}
+
+fn songs_of(c: &Connection, id: i64) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut q = c.prepare("SELECT key, track FROM playlist_songs WHERE playlist = ?1 ORDER BY place")?;
+    let v = q.query_map(params![id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.filter_map(|r| r.ok()).collect();
+    Ok(v)
+}
+
+/// Changes made here not sent yet: likes and unlikes; playlists made, changed or deleted.
+fn unsent_in(c: &Connection) -> rusqlite::Result<(Vec<LikeRow>, Vec<PlaylistRow>)> {
+    let mut likes = Vec::new();
+    let mut q = c.prepare("SELECT key, track, liked_at FROM liked WHERE sent = 0 ORDER BY place")?;
+    for r in q.query_map([], |r| Ok(LikeRow { key: r.get(0)?, track: r.get(1)?, liked_at_ms: r.get(2)?, gone_at_ms: None }))? {
+        likes.push(r?);
+    }
+    let mut q = c.prepare("SELECT key, track, gone_at FROM liked_gone WHERE sent = 0")?;
+    for r in q.query_map([], |r| Ok(LikeRow { key: r.get(0)?, track: r.get(1)?, liked_at_ms: 0, gone_at_ms: Some(r.get(2)?) }))? {
+        likes.push(r?);
+    }
+    let mut lists = Vec::new();
+    let rows: Vec<(i64, String, String, i64)> = {
+        let mut q = c.prepare("SELECT id, uid, name, changed_at FROM playlists WHERE sent = 0 AND uid IS NOT NULL ORDER BY created, id")?;
+        let v = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.filter_map(|r| r.ok()).collect();
+        v
+    };
+    for (id, uid, name, changed_at_ms) in rows {
+        lists.push(PlaylistRow { uid, name, songs: songs_of(c, id)?, changed_at_ms, gone_at_ms: None });
+    }
+    let mut q = c.prepare("SELECT uid, name, gone_at FROM playlists_gone WHERE sent = 0")?;
+    for r in q.query_map([], |r| Ok(PlaylistRow { uid: r.get(0)?, name: r.get(1)?, songs: Vec::new(), changed_at_ms: 0, gone_at_ms: Some(r.get(2)?) }))? {
+        lists.push(r?);
+    }
+    Ok((likes, lists))
+}
+
+/// The rows the account has kept: sent, unless changed here again since they were read.
+fn mark_sent_in(c: &Connection, likes: &[LikeRow], lists: &[PlaylistRow]) -> rusqlite::Result<()> {
+    let tx = c.unchecked_transaction()?;
+    for l in likes {
+        match l.gone_at_ms {
+            None => tx.execute("UPDATE liked SET sent = 1 WHERE key = ?1 AND liked_at = ?2", params![l.key, l.liked_at_ms])?,
+            Some(g) => tx.execute("UPDATE liked_gone SET sent = 1 WHERE key = ?1 AND gone_at = ?2", params![l.key, g])?,
+        };
+    }
+    for p in lists {
+        match p.gone_at_ms {
+            None => tx.execute("UPDATE playlists SET sent = 1 WHERE uid = ?1 AND changed_at = ?2", params![p.uid, p.changed_at_ms])?,
+            Some(g) => tx.execute("UPDATE playlists_gone SET sent = 1 WHERE uid = ?1 AND gone_at = ?2", params![p.uid, g])?,
+        };
+    }
+    tx.commit()
+}
+
+/// A song's state from the account, merged with what's here (the later change wins). Never marks anything unsent.
+fn apply_like_in(c: &Connection, remote: &LikeRow) -> rusqlite::Result<RemoteLike> {
+    let here: Option<(String, i64)> = c.query_row("SELECT track, liked_at FROM liked WHERE key = ?1", params![remote.key], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let gone: Option<(String, i64)> = c.query_row("SELECT track, gone_at FROM liked_gone WHERE key = ?1", params![remote.key], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let local = match (&here, &gone) {
+        (Some((t, at)), g) => Some(LikeRow { key: remote.key.clone(), track: t.clone(), liked_at_ms: *at, gone_at_ms: g.as_ref().map(|g| g.1) }),
+        (None, Some((t, g))) => Some(LikeRow { key: remote.key.clone(), track: t.clone(), liked_at_ms: 0, gone_at_ms: Some(*g) }),
+        (None, None) => None,
+    };
+    let merged = merge_like(local.as_ref(), remote);
+    let tx = c.unchecked_transaction()?;
+    let done = if merged.is_liked() {
+        if let Some((_, at)) = &here {
+            if *at != merged.liked_at_ms {
+                tx.execute("UPDATE liked SET liked_at = ?2 WHERE key = ?1", params![remote.key, merged.liked_at_ms])?;
+            }
+            RemoteLike::Same
+        } else {
+            // the song as kept here if it was here before (its saved file), else as the account has it
+            let text = gone.as_ref().map(|g| g.0.clone()).unwrap_or_else(|| remote.track.clone());
+            let Some(t) = track(text.clone()) else { return Ok(RemoteLike::Same) };
+            let place: i64 = tx.query_row("SELECT COUNT(*) FROM liked WHERE liked_at > ?1", params![merged.liked_at_ms], |r| r.get(0))?;
+            tx.execute("UPDATE liked SET place = place + 1 WHERE place >= ?1", params![place])?;
+            tx.execute(
+                "INSERT INTO liked (key, place, title, artist, album, track, liked_at, sent) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
+                params![remote.key, place, t.title, t.artist, t.album, text, merged.liked_at_ms],
+            )?;
+            tx.execute("DELETE FROM liked_gone WHERE key = ?1", params![remote.key])?;
+            RemoteLike::Added(t)
+        }
+    } else {
+        let g = merged.gone_at_ms.unwrap_or(0);
+        match &here {
+            Some((text, _)) => {
+                let t = track(text.clone());
+                tx.execute("INSERT OR REPLACE INTO liked_gone (key, track, gone_at, sent) VALUES (?1, ?2, ?3, 1)", params![remote.key, text, g])?;
+                let place: i64 = tx.query_row("SELECT place FROM liked WHERE key = ?1", params![remote.key], |r| r.get(0))?;
+                tx.execute("DELETE FROM liked WHERE key = ?1", params![remote.key])?;
+                tx.execute("UPDATE liked SET place = place - 1 WHERE place > ?1", params![place])?;
+                t.map(RemoteLike::Removed).unwrap_or(RemoteLike::Same)
+            }
+            None => {
+                let text = gone.as_ref().map(|g| g.0.clone()).unwrap_or_else(|| remote.track.clone());
+                tx.execute(
+                    "INSERT INTO liked_gone (key, track, gone_at, sent) VALUES (?1, ?2, ?3, 1) ON CONFLICT(key) DO UPDATE SET gone_at = MAX(gone_at, excluded.gone_at)",
+                    params![remote.key, text, g],
+                )?;
+                RemoteLike::Same
+            }
+        }
+    };
+    tx.commit()?;
+    Ok(done)
+}
+
+/// A playlist's state from the account, merged with what's here. True if anything here changed.
+fn apply_playlist_in(c: &Connection, remote: &PlaylistRow) -> rusqlite::Result<bool> {
+    let here: Option<(i64, String, i64)> = c
+        .query_row("SELECT id, name, COALESCE(changed_at, 0) FROM playlists WHERE uid = ?1", params![remote.uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()?;
+    let gone: Option<(String, i64)> = c.query_row("SELECT name, gone_at FROM playlists_gone WHERE uid = ?1", params![remote.uid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let local = match (&here, &gone) {
+        (Some((id, name, at)), g) => Some(PlaylistRow { uid: remote.uid.clone(), name: name.clone(), songs: songs_of(c, *id)?, changed_at_ms: *at, gone_at_ms: g.as_ref().map(|g| g.1) }),
+        (None, Some((name, g))) => Some(PlaylistRow { uid: remote.uid.clone(), name: name.clone(), songs: Vec::new(), changed_at_ms: 0, gone_at_ms: Some(*g) }),
+        (None, None) => None,
+    };
+    let merged = merge_playlist(local.as_ref(), remote);
+    if local.as_ref() == Some(&merged) || (local.is_none() && merged.is_gone()) {
+        if local.is_none() {
+            c.execute("INSERT OR REPLACE INTO playlists_gone (uid, name, gone_at, sent) VALUES (?1, ?2, ?3, 1)", params![remote.uid, remote.name, remote.gone_at_ms.unwrap_or(0)])?;
+        }
+        return Ok(false);
+    }
+    let tx = c.unchecked_transaction()?;
+    if merged.is_gone() {
+        if let Some((id, _, _)) = &here {
+            tx.execute("DELETE FROM playlist_songs WHERE playlist = ?1", params![id])?;
+            tx.execute("DELETE FROM playlists WHERE id = ?1", params![id])?;
+        }
+        tx.execute("INSERT OR REPLACE INTO playlists_gone (uid, name, gone_at, sent) VALUES (?1, ?2, ?3, 1)", params![merged.uid, merged.name, merged.gone_at_ms.unwrap_or(0)])?;
+    } else {
+        let id = match &here {
+            Some((id, _, _)) => {
+                tx.execute("UPDATE playlists SET name = ?2, changed_at = ?3 WHERE id = ?1", params![id, merged.name, merged.changed_at_ms])?;
+                *id
+            }
+            None => {
+                tx.execute("INSERT INTO playlists (name, created, uid, changed_at, sent) VALUES (?1, ?2, ?3, ?4, 1)", params![merged.name, merged.changed_at_ms / 1000, merged.uid, merged.changed_at_ms])?;
+                tx.last_insert_rowid()
+            }
+        };
+        tx.execute("DELETE FROM playlist_songs WHERE playlist = ?1", params![id])?;
+        for (i, (key, text)) in merged.songs.iter().enumerate() {
+            tx.execute("INSERT OR IGNORE INTO playlist_songs (playlist, place, key, track) VALUES (?1, ?2, ?3, ?4)", params![id, i as i64, key, text])?;
+        }
+        tx.execute("DELETE FROM playlists_gone WHERE uid = ?1 AND gone_at < ?2", params![merged.uid, merged.changed_at_ms])?;
+    }
+    tx.commit()?;
+    Ok(true)
+}
+
+pub fn unsent() -> (Vec<LikeRow>, Vec<PlaylistRow>) {
+    with(unsent_in).unwrap_or_default()
+}
+
+pub fn mark_sent(likes: &[LikeRow], lists: &[PlaylistRow]) {
+    write(|c| mark_sent_in(c, likes, lists));
+}
+
+pub fn apply_remote_like(r: &LikeRow) -> RemoteLike {
+    if shot() {
+        return RemoteLike::Same;
+    }
+    with(|c| apply_like_in(c, r)).unwrap_or(RemoteLike::Same)
+}
+
+pub fn apply_remote_playlist(r: &PlaylistRow) -> bool {
+    !shot() && with(|c| apply_playlist_in(c, r)).unwrap_or(false)
+}
+
+fn meta_i64(name: &str) -> i64 {
+    with(|c| c.query_row("SELECT value FROM meta WHERE name = ?1", params![name], |r| r.get::<_, String>(0)).optional())
+        .flatten()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
+fn set_meta_i64(name: &str, v: i64) {
+    write(|c| c.execute("INSERT OR REPLACE INTO meta (name, value) VALUES (?1, ?2)", params![name, v.to_string()]).map(|_| ()));
+}
+
+/// The account's change counter this device has seen everything up to.
+pub fn sync_rev() -> i64 {
+    meta_i64("sync_rev")
+}
+
+pub fn set_sync_rev(rev: i64) {
+    set_meta_i64("sync_rev", rev);
+}
+
+/// Server time minus this device's clock (ms), from the last sync.
+pub fn sync_offset_ms() -> i64 {
+    meta_i64("sync_offset_ms")
+}
+
+pub fn set_sync_offset_ms(ms: i64) {
+    set_meta_i64("sync_offset_ms", ms);
 }
 
 // ------------------------------------------------------------------ the library moved
@@ -483,6 +833,7 @@ pub fn forget_sing_recording(file: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use radiance_core::library_sync::{LikeRow, PlaylistRow};
 
     #[test]
     fn a_moved_library_is_found_with_windows_paths() {
@@ -509,6 +860,7 @@ mod tests {
     fn schema_and_round_trips() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(SCHEMA).unwrap();
+        upgrade(&c).unwrap(); // as open() does
         put_liked(&c, &[song("x"), song("y")]).unwrap();
         let mut q = c.prepare("SELECT track FROM liked ORDER BY place").unwrap();
         let back: Vec<Track> = q.query_map([], |r| r.get::<_, String>(0)).unwrap().filter_map(|r| r.ok().and_then(track)).collect();
@@ -541,5 +893,171 @@ mod tests {
         add_sing_recording_in(&c, &r("/x/1.flac", 5)).unwrap();
         add_sing_recording_in(&c, &r("/x/2.flac", 9)).unwrap();
         assert_eq!(sing_recordings_in(&c).unwrap(), vec![r("/x/2.flac", 9), r("/x/1.flac", 5)]);
+    }
+
+    // ---------------------------------------------------------- the change log for syncing (#1757)
+
+    /// As versions before syncing kept Liked Songs (no time, no sent mark).
+    fn put_liked_plain(c: &Connection, liked: &[Track]) {
+        for (i, t) in liked.iter().enumerate() {
+            c.execute("INSERT INTO liked (key, place, title, artist, album, track) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![t.key(), i as i64, t.title, t.artist, t.album, json(t)]).unwrap();
+        }
+    }
+
+    fn fresh() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        upgrade(&c).unwrap();
+        c
+    }
+
+    fn keys(c: &Connection) -> Vec<String> {
+        let mut q = c.prepare("SELECT key FROM liked ORDER BY place").unwrap();
+        q.query_map([], |r| r.get::<_, String>(0)).unwrap().filter_map(|r| r.ok()).collect()
+    }
+
+    fn row(key: &str, liked: i64, gone: Option<i64>) -> LikeRow {
+        LikeRow { key: key.into(), track: json(&song(key.trim_start_matches("yt:"))), liked_at_ms: liked, gone_at_ms: gone }
+    }
+
+    #[test]
+    fn old_db_upgrades_and_keeps_order() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        put_liked_plain(&c, &[song("x"), song("y"), song("z")]);
+        c.execute("INSERT INTO playlists (name, created) VALUES ('Road', 1700000000)", []).unwrap();
+        upgrade(&c).unwrap();
+        let (likes, lists) = unsent_in(&c).unwrap();
+        let mut by_time = likes.clone();
+        by_time.sort_by_key(|l| std::cmp::Reverse(l.liked_at_ms));
+        assert_eq!(by_time.iter().map(|l| l.key.as_str()).collect::<Vec<_>>(), ["yt:x", "yt:y", "yt:z"]);
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].uid.len(), 36);
+        assert_eq!(lists[0].changed_at_ms, 1_700_000_000_000);
+    }
+
+    #[test]
+    fn upgrade_twice_is_harmless() {
+        let c = fresh();
+        put_liked(&c, &[song("x")]).unwrap();
+        let before = unsent_in(&c).unwrap();
+        upgrade(&c).unwrap();
+        assert_eq!(unsent_in(&c).unwrap(), before);
+    }
+
+    #[test]
+    fn liking_logs_unsent() {
+        let c = fresh();
+        put_liked(&c, &[song("x")]).unwrap();
+        let (likes, _) = unsent_in(&c).unwrap();
+        assert_eq!(likes.len(), 1);
+        assert!(likes[0].is_liked());
+        mark_sent_in(&c, &likes, &[]).unwrap();
+        assert!(unsent_in(&c).unwrap().0.is_empty());
+        // liking another keeps the first one's time and sent mark
+        put_liked(&c, &[song("y"), song("x")]).unwrap();
+        let (likes, _) = unsent_in(&c).unwrap();
+        assert_eq!(likes.iter().map(|l| l.key.as_str()).collect::<Vec<_>>(), ["yt:y"]);
+    }
+
+    #[test]
+    fn unliking_writes_tombstone() {
+        let c = fresh();
+        put_liked(&c, &[song("x"), song("y")]).unwrap();
+        let (likes, _) = unsent_in(&c).unwrap();
+        mark_sent_in(&c, &likes, &[]).unwrap();
+        put_liked(&c, &[song("y")]).unwrap();
+        let (likes, _) = unsent_in(&c).unwrap();
+        assert_eq!(likes.len(), 1);
+        assert_eq!(likes[0].key, "yt:x");
+        assert!(!likes[0].is_liked());
+    }
+
+    #[test]
+    fn a_change_after_reading_is_not_marked_sent() {
+        let c = fresh();
+        put_liked(&c, &[song("x")]).unwrap();
+        let read = unsent_in(&c).unwrap().0;
+        put_liked(&c, &[]).unwrap(); // unliked while the batch was on its way
+        mark_sent_in(&c, &read, &[]).unwrap();
+        assert_eq!(unsent_in(&c).unwrap().0.len(), 1);
+    }
+
+    #[test]
+    fn remote_like_is_not_resent() {
+        let c = fresh();
+        assert!(matches!(apply_like_in(&c, &row("yt:r", 500, None)).unwrap(), RemoteLike::Added(_)));
+        assert_eq!(keys(&c), ["yt:r"]);
+        assert!(unsent_in(&c).unwrap().0.is_empty());
+        assert!(matches!(apply_like_in(&c, &row("yt:r", 500, None)).unwrap(), RemoteLike::Same));
+    }
+
+    #[test]
+    fn remote_like_lands_at_its_time() {
+        let c = fresh();
+        apply_like_in(&c, &row("yt:new", 300, None)).unwrap();
+        apply_like_in(&c, &row("yt:old", 100, None)).unwrap();
+        apply_like_in(&c, &row("yt:mid", 200, None)).unwrap();
+        assert_eq!(keys(&c), ["yt:new", "yt:mid", "yt:old"]);
+    }
+
+    #[test]
+    fn remote_unlike_returns_removed() {
+        let c = fresh();
+        apply_like_in(&c, &row("yt:x", 100, None)).unwrap();
+        assert!(matches!(apply_like_in(&c, &row("yt:x", 100, Some(200))).unwrap(), RemoteLike::Removed(_)));
+        assert!(keys(&c).is_empty());
+        // an older like arriving later doesn't bring it back
+        assert!(matches!(apply_like_in(&c, &row("yt:x", 150, None)).unwrap(), RemoteLike::Same));
+        assert!(keys(&c).is_empty());
+    }
+
+    #[test]
+    fn remote_like_keeps_the_local_file() {
+        let c = fresh();
+        let mut mine = song("x");
+        mine.file = Some("/music/x.opus".into());
+        put_liked(&c, &[mine]).unwrap();
+        let liked_at = unsent_in(&c).unwrap().0[0].liked_at_ms;
+        apply_like_in(&c, &row("yt:x", liked_at + 10, None)).unwrap();
+        let t: String = c.query_row("SELECT track FROM liked WHERE key = 'yt:x'", [], |r| r.get(0)).unwrap();
+        assert!(t.contains("/music/x.opus"));
+    }
+
+    #[test]
+    fn playlist_changes_mark_unsent() {
+        let c = fresh();
+        let id = create_playlist_in(&c, "Road").unwrap();
+        let (_, lists) = unsent_in(&c).unwrap();
+        assert_eq!(lists.len(), 1);
+        mark_sent_in(&c, &[], &lists).unwrap();
+        assert!(unsent_in(&c).unwrap().1.is_empty());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rename_playlist_in(&c, id, "Road trip").unwrap();
+        let (_, lists) = unsent_in(&c).unwrap();
+        assert_eq!(lists[0].name, "Road trip");
+        mark_sent_in(&c, &[], &lists).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        add_to_playlist_in(&c, id, &song("a")).unwrap();
+        assert_eq!(unsent_in(&c).unwrap().1[0].songs.len(), 1);
+        let uid = lists[0].uid.clone();
+        mark_sent_in(&c, &[], &unsent_in(&c).unwrap().1).unwrap();
+        delete_playlist_in(&c, id).unwrap();
+        let (_, lists) = unsent_in(&c).unwrap();
+        assert_eq!((lists[0].uid.as_str(), lists[0].is_gone(), lists[0].name.as_str()), (uid.as_str(), true, "Road trip"));
+    }
+
+    #[test]
+    fn remote_playlist_is_made_renamed_and_deleted() {
+        let c = fresh();
+        let p = PlaylistRow { uid: "u-1".into(), name: "Gym".into(), songs: vec![("yt:a".into(), json(&song("a")))], changed_at_ms: 100, gone_at_ms: None };
+        assert!(apply_playlist_in(&c, &p).unwrap());
+        let n: String = c.query_row("SELECT name FROM playlists WHERE uid = 'u-1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, "Gym");
+        assert!(unsent_in(&c).unwrap().1.is_empty());
+        assert!(!apply_playlist_in(&c, &p).unwrap());
+        assert!(apply_playlist_in(&c, &PlaylistRow { gone_at_ms: Some(200), ..p.clone() }).unwrap());
+        let left: i64 = c.query_row("SELECT COUNT(*) FROM playlists", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
     }
 }
