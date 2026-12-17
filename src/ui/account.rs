@@ -7,50 +7,14 @@ use std::sync::Arc;
 
 use super::*;
 use crate::feedback::{self, Account};
-use crate::sync::{self, SyncState};
+use crate::sync::{self, foot_words, state_words, SyncState, SIGNED_OUT};
 use radiance_core::library_sync::{LikeRow, PlaylistRow};
-
-pub const SIGNED_OUT: &str = "Sign in to keep your Liked Songs and playlists on every device.";
 
 /// What the Account dialog and the sidebar's foot show.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Shown {
     pub account: Option<(String, String)>,
     pub state: SyncState,
-}
-
-/// "Synced just now" / "Synced 2 min ago" / "Synced 3 h ago" / "Synced 2 days ago".
-pub fn synced_words(at_ms: i64, now_ms: i64) -> String {
-    let s = ((now_ms - at_ms).max(0) / 1000) as u64;
-    match s {
-        0..=59 => "Synced just now".into(),
-        60..=3599 => format!("Synced {} min ago", s / 60),
-        3600..=86_399 => format!("Synced {} h ago", s / 3600),
-        _ => {
-            let d = s / 86_400;
-            format!("Synced {d} day{} ago", if d == 1 { "" } else { "s" })
-        }
-    }
-}
-
-/// The line under the name.
-pub fn state_words(state: &SyncState, now_ms: i64) -> String {
-    match state {
-        SyncState::SignedOut => SIGNED_OUT.into(),
-        SyncState::Waiting => "Waiting for internet: your changes are kept and sent then.".into(),
-        SyncState::Syncing => "Syncing…".into(),
-        SyncState::Synced { at_ms } => synced_words(*at_ms, now_ms),
-        SyncState::Problem(why) => why.clone(),
-    }
-}
-
-/// The sidebar's shorter line.
-pub fn foot_words(state: &SyncState, now_ms: i64) -> String {
-    match state {
-        SyncState::Waiting => "Waiting for internet".into(),
-        SyncState::Problem(_) => "Not synced: open Account".into(),
-        other => state_words(other, now_ms),
-    }
 }
 
 fn now_ms() -> i64 {
@@ -364,29 +328,4 @@ fn icon_button(icon: &str, label: &str, main: bool, on: impl Fn(&gtk::Button) + 
     }
     b.connect_clicked(on);
     b
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn synced_words_read_naturally() {
-        let now = 10_000_000_000;
-        assert_eq!(synced_words(now - 5_000, now), "Synced just now");
-        assert_eq!(synced_words(now - 120_000, now), "Synced 2 min ago");
-        assert_eq!(synced_words(now - 3 * 3_600_000, now), "Synced 3 h ago");
-        assert_eq!(synced_words(now - 86_400_000, now), "Synced 1 day ago");
-        assert_eq!(synced_words(now - 2 * 86_400_000, now), "Synced 2 days ago");
-        assert_eq!(synced_words(now + 5_000, now), "Synced just now"); // a clock a little ahead
-    }
-
-    #[test]
-    fn each_state_has_its_words() {
-        assert_eq!(state_words(&SyncState::SignedOut, 0), SIGNED_OUT);
-        assert!(state_words(&SyncState::Waiting, 0).starts_with("Waiting for internet"));
-        assert_eq!(state_words(&SyncState::Problem("Too big.".into()), 0), "Too big.");
-        assert_eq!(foot_words(&SyncState::Waiting, 0), "Waiting for internet");
-        assert_eq!(foot_words(&SyncState::Problem("Too big.".into()), 0), "Not synced: open Account");
-    }
 }

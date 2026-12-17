@@ -11,12 +11,12 @@ namespace RadianceMusic.Pages;
 /// The beta's Settings (stage 4a, the owner's dialog "A Settings page"): what the Linux app keeps in its main
 /// menu, in Windows' own place (the sidebar's gear), one section at a time (the owner's rule for long pages):
 /// Playing (Autoplay), Storage (where the songs are kept, the space used, moving them) and Help (How to Use
-/// It, What's New, Look for Updates, Report a Problem…, Rate Radiance Music, About). Soft corners; every
-/// button with its icon.
+/// It, What's New, Look for Updates, Report a Problem…, Rate Radiance Music, About) and Account (#1757: Liked Songs
+/// and playlists on every device). Soft corners; every button with its icon.
 /// </summary>
 public sealed partial class SettingsPage : Page
 {
-    private static readonly string[] Sections = { "Playing", "Storage", "Help" };
+    private static readonly string[] Sections = { "Playing", "Storage", "Help", "Account" };
     private EngineHub? hub;
     private readonly HelpWords w = Ffi.HelpWords();
     private readonly SelectorBar bar = new();
@@ -25,6 +25,10 @@ public sealed partial class SettingsPage : Page
     /// <summary>Where the section shows: a new one crossfades over the old (rule 16).</summary>
     private readonly Grid sections = new();
     private int shown;
+    private readonly DispatcherTimer accountTimer = new() { Interval = TimeSpan.FromSeconds(3) };
+    private AccountView? lastAccount;
+    /// <summary>The sign-in address already opened in the browser (once each).</summary>
+    private string? openedSignIn;
 
     /// <summary>The section open now (the screenshots' --act section:N).</summary>
     internal int Section
@@ -64,7 +68,14 @@ public sealed partial class SettingsPage : Page
             hub.Change += kind =>
             {
                 if (kind == ChangeKind.Storage && shown == 1) Render();
+                if (kind == ChangeKind.Rating && shown == 3) Render();
             };
+            // Account's line follows the sync ("Synced 2 min ago", "Waiting for internet…") while it shows
+            accountTimer.Tick += (_, _) =>
+            {
+                if (shown == 3 && hub != null && !hub.Engine.Account().Equals(lastAccount)) Render();
+            };
+            accountTimer.Start();
         }
         if (bar.SelectedItem == null) bar.SelectedItem = bar.Items[0];
         else Render();
@@ -78,6 +89,7 @@ public sealed partial class SettingsPage : Page
         {
             case 0: Playing(); break;
             case 1: Storage(); break;
+            case 3: Account(); break;
             default: Help(); break;
         }
     }
@@ -226,6 +238,66 @@ public sealed partial class SettingsPage : Page
             CornerRadius = new CornerRadius(16),
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary) hub!.Engine.MoveMusic(to);
+    }
+
+    // ---- Account (#1757)
+
+    private bool accountChecked;
+
+    private void Account()
+    {
+        if (!accountChecked)
+        {
+            accountChecked = true;
+            hub!.Engine.AccountCheck();
+        }
+        var a = hub!.Engine.Account();
+        lastAccount = a;
+        // the browser's sign-in: opened here, once
+        if (a.SignInUrl is { } url && url != openedSignIn)
+        {
+            openedSignIn = url;
+            _ = Windows.System.Launcher.LaunchUriAsync(new Uri(url));
+        }
+        var box = new StackPanel { Spacing = 8 };
+        box.Children.Add(PageKit.Subtitle("Your Radiance account"));
+        box.Children.Add(PageKit.Note("Your Liked Songs and playlists, the same on every computer and phone you sign in on."));
+        if (!a.SignedIn)
+        {
+            box.Children.Add(new TextBlock { Text = "Not signed in", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"], Margin = new Thickness(0, 8, 0, 0) });
+            box.Children.Add(PageKit.Note(a.Line));
+            if (a.Busy.Length > 0)
+            {
+                box.Children.Add(PageKit.Note(a.Busy));
+                box.Children.Add(PageKit.IconButton("\uE711", w.CancelSignIn, () => hub.Engine.CancelSignIn()));
+            }
+            else
+            {
+                box.Children.Add(PageKit.IconButton("\uE77B", "Sign in with Google", () => hub.Engine.AccountSignIn(), accent: true));
+                box.Children.Add(PageKit.Note("Opens your browser. Your ratings use this sign-in too."));
+            }
+        }
+        else
+        {
+            box.Children.Add(new TextBlock { Text = a.Name, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"], Margin = new Thickness(0, 8, 0, 0) });
+            if (a.Email != a.Name) box.Children.Add(PageKit.Note(a.Email));
+            var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            if (a.Problem) line.Children.Add(new FontIcon { Glyph = "\uE7BA", FontSize = 14, Foreground = (Brush)Application.Current.Resources["SystemFillColorCautionBrush"] });
+            line.Children.Add(new TextBlock { Text = a.Line, TextWrapping = TextWrapping.Wrap, Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"] });
+            box.Children.Add(line);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 0) };
+            var now = PageKit.IconButton("\uE72C", "Sync Now", () => hub.Engine.SyncNow());
+            now.IsEnabled = !a.Syncing;
+            buttons.Children.Add(now);
+            buttons.Children.Add(PageKit.IconButton("\uF3B1", w.SignOut, () =>
+            {
+                hub.Engine.SignOut();
+                Render();
+            }));
+            box.Children.Add(buttons);
+            box.Children.Add(PageKit.Note("Signed out, your Liked Songs and playlists stay on this computer as they are; they just stop syncing."));
+        }
+        section.Children.Add(Card(box));
     }
 
     // ---- Help

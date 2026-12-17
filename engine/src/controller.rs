@@ -1447,6 +1447,25 @@ impl Controller {
         self.post(|e| e.rating_stop.store(true, Ordering::SeqCst));
     }
 
+    /// Who's signed in, read again (the Settings page's Account opened).
+    pub fn account_check(&self) {
+        self.post(|e| {
+            let sources = e.shared.sources.clone();
+            e.bg(move || sources.account().map(|a| (a.name, a.email)), |e, account| e.set_rating(|r| r.account = account));
+        });
+    }
+
+    /// Account's Sign in with Google (#1757): the browser's address goes to the app as for a rating; signed in,
+    /// the lists sync at once.
+    pub fn account_sign_in(&self) {
+        self.post(|e| e.account_sign_in());
+    }
+
+    /// Account's Sync Now.
+    pub fn sync_now(&self) {
+        crate::sync::sync_now();
+    }
+
     /// Sign Out (here and there).
     pub fn sign_out(&self) {
         self.post(|e| e.sign_out());
@@ -3499,6 +3518,43 @@ impl Engine {
                         Err(f) => RateOutcome::Failed(f.words()),
                     });
                 });
+            },
+        );
+    }
+
+    fn account_sign_in(self: &Rc<Self>) {
+        self.rating_stop.store(false, Ordering::SeqCst);
+        self.set_rating(|r| {
+            r.sign_in_url = None;
+            r.busy = radiance_core::words::RATE_GETTING_READY.into();
+        });
+        let (sources, shared, stop) = (self.shared.sources.clone(), self.shared.clone(), self.rating_stop.clone());
+        self.bg(
+            move || {
+                let open = |url: &str| {
+                    shared.view(|v| {
+                        v.rating.sign_in_url = Some(url.to_string());
+                        v.rating.busy = radiance_core::words::RATE_IN_BROWSER.into();
+                    });
+                    shared.tell(Change::Rating);
+                };
+                sources.sign_in(&stop, &open)
+            },
+            |e, got: Result<crate::feedback::Account, crate::feedback::Failure>| {
+                e.set_rating(|r| {
+                    r.busy.clear();
+                    r.sign_in_url = None;
+                    if let Ok(a) = &got {
+                        r.account = Some((a.name.clone(), a.email.clone()));
+                    }
+                });
+                match got {
+                    Ok(_) => {
+                        crate::sync::sync_now();
+                        e.toast("Signed in. Your Liked Songs and playlists will sync.".into());
+                    }
+                    Err(f) => e.toast(f.words()),
+                }
             },
         );
     }
