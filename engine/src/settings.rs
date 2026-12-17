@@ -86,6 +86,8 @@ pub struct Settings {
     pub servers: Vec<crate::servers::Joined>,
     /// The Mixer's low cut, high cut and reverb: one setting for every speaker (fx.rs).
     pub effects: crate::effects::Sound,
+    /// Sing's mic, output and voice (Settings › Microphone).
+    pub mic: crate::karaoke::mic::MicSettings,
 }
 
 pub const FADE_RANGE: (f64, f64) = (1.0, 12.0);
@@ -120,6 +122,7 @@ pub fn load() -> Settings {
         guide_seen: v["guide_seen"].as_bool().unwrap_or(false),
         servers: v["servers"].as_array().map(|a| a.iter().filter_map(crate::servers::Joined::from_json).collect()).unwrap_or_default(),
         effects: crate::effects::Sound::from_json(&v["effects"]),
+        mic: crate::karaoke::mic::MicSettings::from_json(&v["mic"]),
         split: (|| {
             Some(SplitServer {
                 host: text("host").filter(|h| !h.is_empty())?,
@@ -156,6 +159,9 @@ pub fn save(s: &Settings) {
     }
     if !s.effects.is_off() {
         v["effects"] = json!({ "low_cut": s.effects.low_cut, "high_cut": s.effects.high_cut, "reverb": s.effects.reverb });
+    }
+    if s.mic != crate::karaoke::mic::MicSettings::default() {
+        v["mic"] = s.mic.to_json();
     }
     let _ = fs::write(&p, serde_json::to_string_pretty(&v).unwrap_or_default());
     // it holds the servers' keys: for your account only

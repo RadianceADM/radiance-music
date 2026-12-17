@@ -24,6 +24,7 @@ pub mod fx;
 pub mod genre;
 pub mod history;
 pub mod home;
+pub mod karaoke;
 pub mod library;
 pub mod limiter;
 pub mod liking;

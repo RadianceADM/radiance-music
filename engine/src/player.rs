@@ -159,6 +159,38 @@ fn watch_parts_start(stems: Rc<RefCell<Option<Rc<StemPipe>>>>, on_event: Rc<dyn 
 /// (Windows 0.7.11 asked for pulsesink too, and had no sound at all: real Windows 11 VM.)
 const SOUND_OUT: &str = if cfg!(windows) { "wasapisink" } else { "pulsesink" };
 
+/// Sing's output (an `AudioDevice::id`), for the songs that play while Sing is on; None: the system's own,
+/// as always.
+static SING_OUTPUT: Mutex<Option<String>> = Mutex::new(None);
+
+/// While Sing is on, the songs built from now on go out on `id` (Sing's output); None: as before.
+pub fn set_sing_output(id: Option<String>) {
+    *SING_OUTPUT.lock().unwrap() = id;
+}
+
+/// The `device` SOUND_OUT takes for Sing's output, when it's one SOUND_OUT can play to (an ASIO output
+/// isn't: the song then plays on the same interface through its shared driver, or the system's own).
+fn sing_output_device() -> Option<String> {
+    let id = SING_OUTPUT.lock().unwrap().clone()?;
+    let name = id.split_once(':').map(|(_, n)| n.to_string())?;
+    let monitor = gst::DeviceMonitor::new();
+    monitor.add_filter(Some("Audio/Sink"), None);
+    monitor.start().ok()?;
+    let devices = monitor.devices();
+    monitor.stop();
+    let made = devices.iter().filter(|d| d.display_name() == name).filter_map(|d| d.create_element(None).ok()).map(|e| {
+        let factory = e.factory().map(|f| f.name().to_string()).unwrap_or_default();
+        let device = e.find_property("device").and_then(|_| e.property::<Option<String>>("device"));
+        (factory, device)
+    });
+    same_kind_device(SOUND_OUT, made)
+}
+
+/// Of the elements a device makes (factory, its `device`), the `device` of one made by `factory`.
+fn same_kind_device(factory: &str, mut made: impl Iterator<Item = (String, Option<String>)>) -> Option<String> {
+    made.find_map(|(f, d)| if f == factory { d } else { None })
+}
+
 /// The stream named "Radiance Music" (music, with its icon), for the desktop's sound settings
 /// (PulseAudio's output only: the others have no such properties).
 fn name_stream(sink: &gst::Element) {
@@ -997,6 +1029,12 @@ impl Player {
         }
         if let (false, None, Some(out)) = (silent, &record, pipeline.by_name("sound")) {
             name_stream(&out);
+            // in Sing: the song goes out with the voice, on Sing's output (karaoke/mic.rs)
+            if let Some(device) = sing_output_device() {
+                if out.find_property("device").is_some() {
+                    out.set_property("device", device);
+                }
+            }
         }
         let on_event = on_event.clone();
         let start = Cell::new(start);
@@ -1582,5 +1620,18 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sing_output_uses_only_a_device_the_song_sink_can_play_to() {
+        let made = vec![("asiosink".to_string(), Some("{asio-clsid}".to_string())), ("wasapisink".to_string(), Some("air-endpoint".to_string()))];
+        assert_eq!(super::same_kind_device("wasapisink", made.clone().into_iter()).as_deref(), Some("air-endpoint"));
+        assert_eq!(super::same_kind_device("pulsesink", made.into_iter()), None);
+        // Sing off: nothing set, nothing looked up
+        super::set_sing_output(None);
+        assert_eq!(super::sing_output_device(), None);
     }
 }
