@@ -273,7 +273,8 @@ pub fn sync_now() {
 }
 
 const SETTLE: Duration = Duration::from_secs(2);
-const EVERY: Duration = Duration::from_secs(5 * 60);
+/// How often an open app asks the account what changed elsewhere (a cheap GET: nothing since its rev, nothing sent back).
+const EVERY: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(60);
 
 /// The app's own database, with the engine applying what comes from the account on its own thread.
@@ -308,7 +309,7 @@ impl Local for AppLocal {
     }
 }
 
-/// Starts the worker (once): a round on start, ~2 s after changes here, every 5 minutes and on Sync Now.
+/// Starts the worker (once): a round on start, ~2 s after changes here, every minute and on Sync Now.
 /// `apply` runs on the engine's thread and says whether it applied.
 pub fn start(apply: Box<dyn Fn(Vec<LikeRow>, Vec<PlaylistRow>) -> bool + Send>) {
     static STARTED: OnceLock<()> = OnceLock::new();

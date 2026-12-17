@@ -25,6 +25,7 @@ marked 🔜.
 | Home rows: recently played, liked songs | ✅ | ✅ | ✅ | ✅ | 🔜 | |
 | Albums, Artists, Genres pages | ✅ | ✅ | ✅ | ❌ | 🔜 | |
 | Playlists (make, add, rename, delete) | ✅ | ✅ | ✅ | ❌ | ❌ | |
+| Account: Liked Songs and playlists on every device | ✅ | ✅ | ✅ | 🔜 | 🔜 | Menu › Account… (the beta: Settings › Account): sign in with Google; likes, unlikes and playlist changes sync within seconds, the later change wins; signing out keeps the lists (Board #1757; phone #1759, iPhone #1760) |
 | History | ✅ | ✅ | ✅ | ✅ | 🔜 | computer keeps 1000, phone 300; iPhone: 300 |
 | Liked Songs: A to Z rail, own search, Play, Shuffle | ✅ | ✅ | ✅ | ✅ | 🔜 | |
 | Downloading: the liked songs not saved yet, with how many, in the sidebar | 🔜 | 🔜 | ✅ | ❌ | ❌ | always there; the ones saving now first, Fix missing on its page (#66) |
