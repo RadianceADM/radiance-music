@@ -165,6 +165,54 @@ impl Local for Device {
     fn server_of(&self, _t: &Track) -> Option<(String, String)> {
         Some(("srv-1".into(), "Bassi's server".into()))
     }
+    fn synced_for(&self) -> String {
+        self.0.meta_text("sync_account")
+    }
+    fn set_synced_for(&self, who: &str) {
+        self.0.set_meta_text("sync_account", who)
+    }
+    fn resend_all(&self) {
+        self.0.resend_all()
+    }
+}
+
+/// A device whose database can't take what comes from the account.
+struct Broken(Store);
+
+impl Local for Broken {
+    fn unsent(&self) -> (Vec<LikeRow>, Vec<PlaylistRow>) {
+        self.0.unsent()
+    }
+    fn mark_sent(&self, likes: &[LikeRow], lists: &[PlaylistRow]) {
+        self.0.mark_sent(likes, lists)
+    }
+    fn apply(&self, _likes: Vec<LikeRow>, _lists: Vec<PlaylistRow>) -> bool {
+        false
+    }
+    fn rev(&self) -> i64 {
+        self.0.meta("sync_rev")
+    }
+    fn set_rev(&self, rev: i64) {
+        self.0.set_meta("sync_rev", rev)
+    }
+    fn offset(&self) -> i64 {
+        self.0.meta("sync_offset_ms")
+    }
+    fn set_offset(&self, ms: i64) {
+        self.0.set_meta("sync_offset_ms", ms)
+    }
+    fn server_of(&self, _t: &Track) -> Option<(String, String)> {
+        None
+    }
+    fn synced_for(&self) -> String {
+        self.0.meta_text("sync_account")
+    }
+    fn set_synced_for(&self, who: &str) {
+        self.0.set_meta_text("sync_account", who)
+    }
+    fn resend_all(&self) {
+        self.0.resend_all()
+    }
 }
 
 fn song(id: &str) -> Track {
@@ -192,8 +240,8 @@ fn two_devices_end_up_equal() {
     a.0.set_liked(&[song("1"), song("2")]);
     let road = a.0.create_playlist("Road");
     a.0.add_to_playlist(road, &song("1"));
-    sync::round(&admin.base, "t", &a).unwrap();
-    sync::round(&admin.base, "t", &b).unwrap();
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    sync::round(&admin.base, "t", "A", &b).unwrap();
     assert_eq!(keys(&b), keys(&a));
     assert_eq!(names(&b), ["Road:yt:1"]);
 
@@ -206,8 +254,8 @@ fn two_devices_end_up_equal() {
     let gym = b.0.create_playlist("Gym");
     b.0.add_to_playlist(gym, &song("3"));
     for _ in 0..2 {
-        sync::round(&admin.base, "t", &a).unwrap();
-        sync::round(&admin.base, "t", &b).unwrap();
+        sync::round(&admin.base, "t", "A", &a).unwrap();
+        sync::round(&admin.base, "t", "A", &b).unwrap();
     }
     assert_eq!(keys(&a), ["yt:3", "yt:1"]);
     assert_eq!(keys(&b), keys(&a));
@@ -221,9 +269,9 @@ fn first_sign_in_is_union() {
     let admin = Admin::start();
     let (a, b) = (Device(Store::memory()), Device(Store::memory()));
     a.0.set_liked(&[song("1"), song("2")]);
-    sync::round(&admin.base, "u", &a).unwrap();
+    sync::round(&admin.base, "u", "U", &a).unwrap();
     b.0.set_liked(&[song("2"), song("9")]);
-    sync::round(&admin.base, "u", &b).unwrap();
+    sync::round(&admin.base, "u", "U", &b).unwrap();
     let mut got = keys(&b);
     got.sort();
     assert_eq!(got, ["yt:1", "yt:2", "yt:9"]);
@@ -234,7 +282,7 @@ fn revoked_token_signs_out_keeps_lists() {
     let admin = Admin::start();
     let a = Device(Store::memory());
     a.0.set_liked(&[song("1")]);
-    assert!(matches!(sync::round(&admin.base, "revoked", &a), Err(Failure::SignInAgain)));
+    assert!(matches!(sync::round(&admin.base, "revoked", "R", &a), Err(Failure::SignInAgain)));
     assert_eq!(keys(&a), ["yt:1"]);
     assert_eq!(a.0.unsent().0.len(), 1);
 }
@@ -244,7 +292,7 @@ fn too_big_keeps_local() {
     let admin = Admin::start();
     let a = Device(Store::memory());
     a.0.set_liked(&[song("1")]);
-    match sync::round(&admin.base, "too-big", &a) {
+    match sync::round(&admin.base, "too-big", "T", &a) {
         Err(Failure::Refused(m)) => assert!(m.contains("bigger")),
         other => panic!("{other:?}"),
     }
@@ -277,4 +325,78 @@ fn reads_the_servers_clock() {
     assert_eq!(sync::http_date_ms("Thu, 01 Jan 2032 00:00:00 GMT"), Some(1_956_528_000_000));
     assert_eq!(sync::http_date_ms("Wed, 17 Dec 2026 10:18:37 GMT"), Some(1_797_502_717_000));
     assert_eq!(sync::http_date_ms("nonsense"), None);
+}
+
+#[test]
+fn another_account_gets_everything() {
+    let admin = Admin::start();
+    // account B already has a song (from its own phone), at a lower rev than A will reach
+    let phone = Device(Store::memory());
+    phone.0.set_liked(&[song("b1")]);
+    sync::round(&admin.base, "b", "B", &phone).unwrap();
+    let a = Device(Store::memory());
+    a.0.set_liked(&[song("1"), song("2")]);
+    for _ in 0..3 {
+        a.0.set_liked(&[song("1"), song("2"), song("3")]);
+        sync::round(&admin.base, "a", "A", &a).unwrap();
+        a.0.set_liked(&[song("1"), song("2")]);
+        sync::round(&admin.base, "a", "A", &a).unwrap();
+    }
+    // signed out of A, into B: B's songs arrive, and this computer's go to B too
+    sync::round(&admin.base, "b", "B", &a).unwrap();
+    let mut got = keys(&a);
+    got.sort();
+    assert_eq!(got, ["yt:1", "yt:2", "yt:b1"]);
+    sync::round(&admin.base, "b", "B", &phone).unwrap();
+    let mut on_phone = keys(&phone);
+    on_phone.sort();
+    assert_eq!(on_phone, ["yt:1", "yt:2", "yt:b1"]);
+}
+
+#[test]
+fn rev_waits_when_changes_cant_be_kept() {
+    let admin = Admin::start();
+    let a = Device(Store::memory());
+    a.0.set_liked(&[song("1")]);
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    let b = Broken(Store::memory());
+    assert!(sync::round(&admin.base, "t", "A", &b).is_err());
+    assert_eq!(b.rev(), 0, "what wasn't kept is asked for again");
+}
+
+#[test]
+fn too_big_still_brings_other_devices_changes() {
+    let admin = Admin::start();
+    // the account (refusing more) already has a song from another device
+    let mut likes = HashMap::new();
+    let row = LikeRow { key: "yt:9".into(), track: song("9").to_json().to_string(), liked_at_ms: 1_956_000_000_000, gone_at_ms: None };
+    likes.insert(row.key.clone(), (row, 1));
+    admin.accounts.lock().unwrap().insert("too-big".into(), Account { rev: 1, likes, lists: HashMap::new() });
+    let a = Device(Store::memory());
+    a.0.set_liked(&[song("1")]);
+    assert!(matches!(sync::round(&admin.base, "too-big", "T", &a), Err(Failure::Refused(_))));
+    let mut got = keys(&a);
+    got.sort();
+    assert_eq!(got, ["yt:1", "yt:9"]);
+}
+
+#[test]
+fn first_round_sends_in_the_servers_time() {
+    // the stand-in admin's clock says 2032: a like made now goes in 2032's time, not this computer's
+    let admin = Admin::start();
+    let a = Device(Store::memory());
+    a.0.set_liked(&[song("1")]);
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    let kept = admin.accounts.lock().unwrap()["t"].likes["yt:1"].0.liked_at_ms;
+    assert!((kept - 1_956_528_000_000).abs() < 120_000, "{kept}");
+}
+
+#[test]
+fn a_picture_that_isnt_a_web_address_stays_here() {
+    let mut t = song("x");
+    t.art = "/home/me/.cache/radiance-music/art/x.jpg".into();
+    let wire = sync::wire_track(&t.to_json().to_string(), None);
+    assert!(wire.get("art").is_none_or(|a| a == ""));
+    t.art = "https://i.ytimg.com/vi/x/hq.jpg".into();
+    assert_eq!(sync::wire_track(&t.to_json().to_string(), None)["art"], "https://i.ytimg.com/vi/x/hq.jpg");
 }

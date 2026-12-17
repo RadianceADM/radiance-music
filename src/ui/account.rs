@@ -53,7 +53,7 @@ impl Ui {
                 let (tx, rx) = std::sync::mpsc::channel();
                 glib::MainContext::default().invoke(move || {
                     let ui = UI.with(|u| u.borrow().as_ref().and_then(|w| w.upgrade()));
-                    let done = ui.map(|ui| ui.apply_remote(likes, lists)).is_some();
+                    let done = ui.is_some_and(|ui| ui.apply_remote(likes, lists));
                     let _ = tx.send(done);
                 });
                 rx.recv_timeout(std::time::Duration::from_secs(120)).unwrap_or(false)
@@ -70,18 +70,23 @@ impl Ui {
 
     /// What changed on the account, applied as a change made here would be: a song liked elsewhere is saved as
     /// liking it here saves it; one unliked elsewhere goes to the Trash (after it stops playing).
-    fn apply_remote(self: &Rc<Self>, likes: Vec<LikeRow>, lists: Vec<PlaylistRow>) {
+    fn apply_remote(self: &Rc<Self>, likes: Vec<LikeRow>, lists: Vec<PlaylistRow>) -> bool {
         let (mut added, mut removed) = (Vec::new(), Vec::new());
+        let mut kept_all = true;
         for l in &likes {
             match crate::db::apply_remote_like(l) {
-                crate::db::RemoteLike::Added(t) => added.push(t),
-                crate::db::RemoteLike::Removed(t) => removed.push(t),
-                crate::db::RemoteLike::Same => {}
+                Some(crate::db::RemoteLike::Added(t)) => added.push(t),
+                Some(crate::db::RemoteLike::Removed(t)) => removed.push(t),
+                Some(crate::db::RemoteLike::Same) => {}
+                None => kept_all = false,
             }
         }
         let mut lists_changed = false;
         for p in &lists {
-            lists_changed |= crate::db::apply_remote_playlist(p);
+            match crate::db::apply_remote_playlist(p) {
+                Some(changed) => lists_changed |= changed,
+                None => kept_all = false,
+            }
         }
         if !added.is_empty() || !removed.is_empty() {
             *self.liked.borrow_mut() = crate::db::liked();
@@ -115,6 +120,7 @@ impl Ui {
                 }
             }
         }
+        kept_all
     }
 
     /// Another song started (or none plays): saved copies of songs unliked elsewhere go to the Trash now, unless

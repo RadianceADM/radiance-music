@@ -565,10 +565,7 @@ fn start_sync() {
         let epoch = EPOCH.load(Ordering::SeqCst);
         let job: Job = Box::new(move || {
             let mut done = false;
-            with_engine(epoch, |e| {
-                e.apply_remote(likes, lists);
-                done = true;
-            });
+            with_engine(epoch, |e| done = e.apply_remote(likes, lists));
             let _ = tx.send(done);
         });
         host().try_send(job).is_ok() && rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false)
@@ -1447,11 +1444,15 @@ impl Controller {
         self.post(|e| e.rating_stop.store(true, Ordering::SeqCst));
     }
 
-    /// Who's signed in, read again (the Settings page's Account opened).
+    /// Who's signed in, read again (the Settings page's Account, every few seconds while it shows).
     pub fn account_check(&self) {
         self.post(|e| {
             let sources = e.shared.sources.clone();
-            e.bg(move || sources.account().map(|a| (a.name, a.email)), |e, account| e.set_rating(|r| r.account = account));
+            e.bg(move || sources.account().map(|a| (a.name, a.email)), |e, account| {
+                if e.shared.view(|v| v.rating.account != account) {
+                    e.set_rating(|r| r.account = account);
+                }
+            });
         });
     }
 
@@ -2442,18 +2443,23 @@ impl Engine {
 
     /// What changed on the account (#1757), applied here as a change made here would be: a song liked elsewhere is
     /// saved as liking it here saves it; one unliked elsewhere goes to the Trash (after it stops playing).
-    fn apply_remote(self: &Rc<Self>, likes: Vec<LikeRow>, lists: Vec<PlaylistRow>) {
+    fn apply_remote(self: &Rc<Self>, likes: Vec<LikeRow>, lists: Vec<PlaylistRow>) -> bool {
         let (mut added, mut removed) = (Vec::new(), Vec::new());
+        let mut kept_all = true;
         for l in &likes {
             match crate::db::apply_remote_like(l) {
-                crate::db::RemoteLike::Added(t) => added.push(t),
-                crate::db::RemoteLike::Removed(t) => removed.push(t),
-                crate::db::RemoteLike::Same => {}
+                Some(crate::db::RemoteLike::Added(t)) => added.push(t),
+                Some(crate::db::RemoteLike::Removed(t)) => removed.push(t),
+                Some(crate::db::RemoteLike::Same) => {}
+                None => kept_all = false,
             }
         }
         let mut lists_changed = false;
         for p in &lists {
-            lists_changed |= crate::db::apply_remote_playlist(p);
+            match crate::db::apply_remote_playlist(p) {
+                Some(changed) => lists_changed |= changed,
+                None => kept_all = false,
+            }
         }
         if !added.is_empty() || !removed.is_empty() {
             *self.liked.borrow_mut() = crate::db::liked();
@@ -2477,6 +2483,7 @@ impl Engine {
         if lists_changed {
             self.shared.tell(Change::Playlists);
         }
+        kept_all
     }
 
     /// Saved copies of songs unliked elsewhere, waiting for another song to start: to the Trash now, unless liked

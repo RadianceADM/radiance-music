@@ -68,12 +68,15 @@ public sealed partial class SettingsPage : Page
             hub.Change += kind =>
             {
                 if (kind == ChangeKind.Storage && shown == 1) Render();
-                if (kind == ChangeKind.Rating && shown == 3) Render();
+                if (kind == ChangeKind.Rating && shown == 3 && !hub.Engine.Account().Equals(lastAccount)) Render();
             };
             // Account's line follows the sync ("Synced 2 min ago", "Waiting for internet…") while it shows
             accountTimer.Tick += (_, _) =>
             {
-                if (shown == 3 && hub != null && !hub.Engine.Account().Equals(lastAccount)) Render();
+                if (shown != 3 || hub == null) return;
+                // who's signed in, read again: a sign-in the account no longer takes (signed out elsewhere) shows
+                hub.Engine.AccountCheck();
+                if (!hub.Engine.Account().Equals(lastAccount)) Render();
             };
             accountTimer.Start();
         }
@@ -242,15 +245,8 @@ public sealed partial class SettingsPage : Page
 
     // ---- Account (#1757)
 
-    private bool accountChecked;
-
     private void Account()
     {
-        if (!accountChecked)
-        {
-            accountChecked = true;
-            hub!.Engine.AccountCheck();
-        }
         var a = hub!.Engine.Account();
         lastAccount = a;
         // the browser's sign-in: opened here, once

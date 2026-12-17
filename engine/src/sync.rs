@@ -27,6 +27,11 @@ pub trait Local {
     fn set_offset(&self, ms: i64);
     /// A server's song: that server's (id, name), sent along so another device can say whose it is.
     fn server_of(&self, t: &Track) -> Option<(String, String)>;
+    /// The account the rev and the sent marks belong to ("": none yet).
+    fn synced_for(&self) -> String;
+    fn set_synced_for(&self, who: &str);
+    /// Everything here to be sent again.
+    fn resend_all(&self);
 }
 
 /// The most a song's details take on the wire (the admin refuses more).
@@ -44,6 +49,10 @@ pub fn wire_track(text: &str, server: Option<(String, String)>) -> Value {
     let mut v: Value = serde_json::from_str(text).unwrap_or_else(|_| json!({}));
     let Some(o) = v.as_object_mut() else { return json!({}) };
     o.remove("file");
+    // a picture that isn't a web address (a file here) means nothing elsewhere, and stays here
+    if o.get("art").and_then(Value::as_str).is_some_and(|a| !(a.starts_with("https://") || a.starts_with("http://"))) {
+        o.remove("art");
+    }
     if let Some((id, name)) = server {
         o.insert("server".into(), json!({"id": id, "name": name}));
     }
@@ -133,46 +142,39 @@ fn exchange(resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Resu
     }
 }
 
+/// The server's clock, from its `Date` (whole seconds, plus the trip): kept unless it moved by more than 2 s, so a
+/// time sent and read back is the same time (a jittery offset would move it, and could reorder a like and an
+/// unlike made close together).
 fn learn_clock(local: &dyn Local, date: Option<i64>) {
     if let Some(server) = date {
-        local.set_offset(server - now_ms());
+        let seen = server - now_ms();
+        let kept = local.offset();
+        if kept == 0 || (seen - kept).abs() > CLOCK_JITTER_MS {
+            local.set_offset(if seen == 0 { 1 } else { seen });
+        }
     }
 }
 
-/// One round: send what changed here, then take in what changed elsewhere.
-pub fn round(base: &str, token: &str, local: &dyn Local) -> Result<(), Failure> {
-    let agent = feedback::agent();
+const CLOCK_JITTER_MS: i64 = 2000;
+
+/// One round: take in what changed elsewhere (which also tells the server's clock), then send what changed here.
+/// `who` is the signed-in account: a different one than last time starts over (everything asked for, everything
+/// here sent to it). A refused send still takes in the other devices' changes first.
+pub fn round(base: &str, token: &str, who: &str, local: &dyn Local) -> Result<(), Failure> {
     let auth = format!("Bearer {token}");
     let url = format!("{base}/api/music/library");
+    if local.synced_for() != who {
+        local.set_rev(0);
+        local.resend_all();
+        local.set_synced_for(who);
+    }
+    pull(&url, &auth, local)?;
+    push(&url, &auth, local)
+}
 
-    let offset = local.offset();
-    let (likes, lists) = local.unsent();
-    let mut batches: Vec<(Vec<Value>, Vec<Value>)> = vec![(Vec::new(), Vec::new())];
-    let mut size = 0;
-    let mut add = |v: Value, is_like: bool| {
-        let n = v.to_string().len();
-        if size + n > MOST_BATCH && batches.last().is_some_and(|b| !b.0.is_empty() || !b.1.is_empty()) {
-            batches.push((Vec::new(), Vec::new()));
-            size = 0;
-        }
-        size += n;
-        let b = batches.last_mut().expect("a batch");
-        if is_like { b.0.push(v) } else { b.1.push(v) }
-    };
-    for l in &likes {
-        add(like_json(l, offset, local), true);
-    }
-    for p in &lists {
-        add(list_json(p, offset, local), false);
-    }
-    if !likes.is_empty() || !lists.is_empty() {
-        for (l, p) in batches {
-            let (_, date) = exchange(agent.post(&url).header("Authorization", &auth).send_json(json!({"likes": l, "playlists": p})))?;
-            learn_clock(local, date);
-        }
-        local.mark_sent(&likes, &lists);
-    }
-
+/// What changed on the account since the last rev seen, page by page, applied here; then that rev kept.
+fn pull(url: &str, auth: &str, local: &dyn Local) -> Result<(), Failure> {
+    let agent = feedback::agent();
     let since = local.rev();
     let (mut got_likes, mut got_lists) = (Vec::new(), Vec::new());
     let mut page: Option<String> = None;
@@ -181,7 +183,7 @@ pub fn round(base: &str, token: &str, local: &dyn Local) -> Result<(), Failure> 
         if let Some(p) = &page {
             ask += &format!("&page={p}");
         }
-        let (v, date) = exchange(agent.get(&ask).header("Authorization", &auth).call())?;
+        let (v, date) = exchange(agent.get(&ask).header("Authorization", auth).call())?;
         learn_clock(local, date);
         let offset = local.offset();
         for l in v["likes"].as_array().into_iter().flatten() {
@@ -213,6 +215,40 @@ pub fn round(base: &str, token: &str, local: &dyn Local) -> Result<(), Failure> 
         return Err(Failure::Other("The account's changes couldn't be kept here.".into()));
     }
     local.set_rev(rev);
+    Ok(())
+}
+
+/// The changes made here, in the server's time, in batches under 1 MB; marked sent once all went.
+fn push(url: &str, auth: &str, local: &dyn Local) -> Result<(), Failure> {
+    let (likes, lists) = local.unsent();
+    if likes.is_empty() && lists.is_empty() {
+        return Ok(());
+    }
+    let offset = local.offset();
+    let mut batches: Vec<(Vec<Value>, Vec<Value>)> = vec![(Vec::new(), Vec::new())];
+    let mut size = 0;
+    let mut add = |v: Value, is_like: bool| {
+        let n = v.to_string().len();
+        if size + n > MOST_BATCH && batches.last().is_some_and(|b| !b.0.is_empty() || !b.1.is_empty()) {
+            batches.push((Vec::new(), Vec::new()));
+            size = 0;
+        }
+        size += n;
+        let b = batches.last_mut().expect("a batch");
+        if is_like { b.0.push(v) } else { b.1.push(v) }
+    };
+    for l in &likes {
+        add(like_json(l, offset, local), true);
+    }
+    for p in &lists {
+        add(list_json(p, offset, local), false);
+    }
+    let agent = feedback::agent();
+    for (l, p) in batches {
+        let (_, date) = exchange(agent.post(url).header("Authorization", auth).send_json(json!({"likes": l, "playlists": p})))?;
+        learn_clock(local, date);
+    }
+    local.mark_sent(&likes, &lists);
     Ok(())
 }
 
@@ -307,6 +343,15 @@ impl Local for AppLocal {
     fn server_of(&self, t: &Track) -> Option<(String, String)> {
         crate::servers::of_track(t).map(|j| (j.id.unwrap_or_default(), j.name))
     }
+    fn synced_for(&self) -> String {
+        crate::db::sync_account()
+    }
+    fn set_synced_for(&self, who: &str) {
+        crate::db::set_sync_account(who)
+    }
+    fn resend_all(&self) {
+        crate::db::resend_all()
+    }
 }
 
 /// Starts the worker (once): a round on start, ~2 s after changes here, every minute and on Sync Now.
@@ -342,7 +387,8 @@ pub fn start(apply: Box<dyn Fn(Vec<LikeRow>, Vec<PlaylistRow>) -> bool + Send>) 
                 continue;
             };
             set_state(SyncState::Syncing);
-            wait = match round(&feedback::base(), &account.token, &local) {
+            let who = if account.email.is_empty() { account.name.clone() } else { account.email.to_lowercase() };
+            wait = match round(&feedback::base(), &account.token, &who, &local) {
                 Ok(()) => {
                     set_state(SyncState::Synced { at_ms: now_ms() });
                     EVERY

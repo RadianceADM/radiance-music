@@ -509,6 +509,9 @@ fn remote_track(key: &str, text: &str) -> Option<Track> {
         return None;
     }
     t.file = None;
+    if !(t.art.starts_with("https://") || t.art.starts_with("http://")) {
+        t.art.clear();
+    }
     Some(t)
 }
 
@@ -537,6 +540,15 @@ fn unsent_in(c: &Connection) -> rusqlite::Result<(Vec<LikeRow>, Vec<PlaylistRow>
         lists.push(r?);
     }
     Ok((likes, lists))
+}
+
+/// Everything here waits to be sent again (signed in to another account: it gets this computer's lists too).
+fn resend_all_in(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch("UPDATE liked SET sent = 0; UPDATE liked_gone SET sent = 0; UPDATE playlists SET sent = 0; UPDATE playlists_gone SET sent = 0;")
+}
+
+pub fn resend_all() {
+    write(resend_all_in);
 }
 
 /// The rows the account has kept: sent, unless changed here again since they were read.
@@ -681,15 +693,20 @@ pub fn mark_sent(likes: &[LikeRow], lists: &[PlaylistRow]) {
     write(|c| mark_sent_in(c, likes, lists));
 }
 
-pub fn apply_remote_like(r: &LikeRow) -> RemoteLike {
+/// None: the database couldn't take it (the round keeps its rev, so it's asked for again).
+pub fn apply_remote_like(r: &LikeRow) -> Option<RemoteLike> {
     if shot() {
-        return RemoteLike::Same;
+        return Some(RemoteLike::Same);
     }
-    with(|c| apply_like_in(c, r)).unwrap_or(RemoteLike::Same)
+    with(|c| apply_like_in(c, r))
 }
 
-pub fn apply_remote_playlist(r: &PlaylistRow) -> bool {
-    !shot() && with(|c| apply_playlist_in(c, r)).unwrap_or(false)
+/// Whether anything here changed; None: the database couldn't take it.
+pub fn apply_remote_playlist(r: &PlaylistRow) -> Option<bool> {
+    if shot() {
+        return Some(false);
+    }
+    with(|c| apply_playlist_in(c, r))
 }
 
 fn meta_i64(name: &str) -> i64 {
@@ -701,6 +718,19 @@ fn meta_i64(name: &str) -> i64 {
 
 fn set_meta_i64(name: &str, v: i64) {
     write(|c| c.execute("INSERT OR REPLACE INTO meta (name, value) VALUES (?1, ?2)", params![name, v.to_string()]).map(|_| ()));
+}
+
+fn meta_text(name: &str) -> String {
+    with(|c| c.query_row("SELECT value FROM meta WHERE name = ?1", params![name], |r| r.get::<_, String>(0)).optional()).flatten().unwrap_or_default()
+}
+
+/// Which account this computer's sync state (rev, what was sent) belongs to.
+pub fn sync_account() -> String {
+    meta_text("sync_account")
+}
+
+pub fn set_sync_account(who: &str) {
+    write(|c| c.execute("INSERT OR REPLACE INTO meta (name, value) VALUES (?1, ?2)", params!["sync_account", who]).map(|_| ()));
 }
 
 /// The account's change counter this device has seen everything up to.
@@ -907,6 +937,15 @@ impl Store {
     }
     pub fn meta(&self, name: &str) -> i64 {
         self.0.query_row("SELECT value FROM meta WHERE name = ?1", params![name], |r| r.get::<_, String>(0)).optional().ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0)
+    }
+    pub fn meta_text(&self, name: &str) -> String {
+        self.0.query_row("SELECT value FROM meta WHERE name = ?1", params![name], |r| r.get::<_, String>(0)).optional().ok().flatten().unwrap_or_default()
+    }
+    pub fn set_meta_text(&self, name: &str, v: &str) {
+        self.0.execute("INSERT OR REPLACE INTO meta (name, value) VALUES (?1, ?2)", params![name, v]).expect("meta");
+    }
+    pub fn resend_all(&self) {
+        resend_all_in(&self.0).expect("resend");
     }
     pub fn set_meta(&self, name: &str, v: i64) {
         self.0.execute("INSERT OR REPLACE INTO meta (name, value) VALUES (?1, ?2)", params![name, v.to_string()]).expect("meta");
@@ -1183,5 +1222,17 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "yt:a");
         assert!(!rows[0].1.contains("shadow"));
+    }
+
+    #[test]
+    fn a_remote_picture_must_be_a_web_address() {
+        let c = fresh();
+        let mut t = song("x");
+        t.art = "/home/someone/.cache/art/x.jpg".into();
+        let r = LikeRow { key: "yt:x".into(), track: json(&t), liked_at_ms: 100, gone_at_ms: None };
+        match apply_like_in(&c, &r).unwrap() {
+            RemoteLike::Added(t) => assert_eq!(t.art, ""),
+            other => panic!("{other:?}"),
+        }
     }
 }
