@@ -77,7 +77,8 @@ pub fn state() -> SyncState
 pub fn changed()                 // called by db after a local change: arms the 2 s debounce
 pub fn sync_now()                // UI button
 pub fn start(on_remote: Box<dyn Fn(RemoteLike) + Send>)   // controller passes its handler
-fn round(base: &str, token: &str) -> Result<(), Failure>  // POST unsent → GET since rev → apply → set rev/offset
+fn round(base: &str, token: &str) -> Result<(), Failure>  // POST unsent (≤ 1 MB per POST, split if bigger) → GET since rev, following `next` pages until null → apply → set rev/offset
+// A song's track JSON over 2 KB is trimmed (art URL, genres dropped first) before sending; the admin refuses > 2 KB.
 ```
 A server's song (`rms:` key) is sent with `"server": {"id", "name"}` added to its track JSON (from `servers::Joined`); a pulled `rms:` song whose server isn't joined here shows "On NAME's server", greyed, and plays only if rule 1's title/artist lookup finds it (test `unjoined_server_song_is_kept_greyed`).
 Base URL = `feedback::base()`; token = `feedback::signed_in()`. 401 → `feedback::forget()`, state `SignedOut`. 413 → `Problem(message)`.

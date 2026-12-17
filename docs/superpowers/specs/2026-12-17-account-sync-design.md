@@ -63,7 +63,7 @@ playlists are there, and they keep matching as you like, unlike and edit on any 
 ### Server (radianceph `admin/`)
 
 Tables (names are the builder's):
-- `music_likes`: `music_user_id`, `song_key` (≤ 80), `track` (JSON, ≤ 8 KB: title, artist, album, duration,
+- `music_likes`: `music_user_id`, `song_key` (≤ 80), `track` (JSON, ≤ 2 KB: title, artist, album, duration,
   source, id, art url: enough to show and find the song), `liked_at_ms`, `gone_at_ms` (null = liked),
   `rev`. Unique (`music_user_id`, `song_key`).
 - `music_playlists`: `music_user_id`, `uid` (made on the device, UUID), `name`, `songs` (JSON list of
@@ -71,12 +71,13 @@ Tables (names are the builder's):
 - A per-user `rev` counter: every stored change takes the next number.
 
 API (Bearer music token, JSON, never cached, its own throttle, **not** behind `MusicFeedbackOn`):
-- `GET api/music/library?since=<rev>` → every like and playlist row changed after `since` (tombstones
-  included) and the new `rev`. `since=0` = everything.
+- `GET api/music/library?since=<rev>[&page=<next>]` → like and playlist rows changed after `since` (tombstones
+  included), in pages of 1 000 songs / 3 playlists with `next`; the device asks again with `page=next` until `next`
+  is null, then keeps `rev`. `since=0` = everything. (Paging added after the admin review, 2026-12-17.)
 - `POST api/music/library` `{likes:[…], playlists:[…]}` → applies each row by **last change wins on the
   device's change time** (`liked_at_ms`/`gone_at_ms`, `changed_at_ms`); returns the rows as stored and the new
   `rev`. Idempotent: sending the same change twice changes nothing.
-- Limits: 20 000 likes, 500 playlists, 5 000 songs a playlist, 1 MB a request; over that → 413 with a plain
+- Limits: 20 000 liked songs (unliked rows don't count), 500 playlists, 5 000 songs a playlist, 1 MB a request; over that → 413 with a plain
   message the app shows.
 - Signing out a device (`DELETE api/music/token`) keeps the lists. Deleting the account (and a ban) removes
   them; IAM's account deletion covers the new tables.
