@@ -6,6 +6,7 @@
 pub mod guide;
 pub mod help_words;
 pub mod library;
+pub mod library_sync;
 pub mod lyrics;
 pub mod menu;
 pub mod mix;
