@@ -6,3 +6,6 @@
 pub mod guide;
 pub mod key;
 pub mod pitch;
+pub mod shift;
+pub mod tune;
+pub mod voice;
