@@ -29,6 +29,7 @@ mod update;
 mod sing_page;
 mod mic;
 mod karaoke_recordings;
+mod account;
 use backdrop::Backdrop;
 use lens::Lens;
 
@@ -2208,6 +2209,7 @@ impl Ui {
         app.append(Some("How to Use It"), Some("win.guide"));
         app.append(Some("Look for Updates"), Some("win.updates"));
         app.append(Some("Report a Problem…"), Some("win.report"));
+        app.append(Some("Account…"), Some("win.account"));
         app.append(Some("Rate Radiance Music"), Some("win.rate"));
         app.append(Some("About Radiance Music"), Some("win.about"));
         menu.append_section(None, &app);
@@ -2388,6 +2390,14 @@ impl Ui {
             }
         });
         self.window.add_action(&report);
+        let account = gio::SimpleAction::new("account", None);
+        let me_account = Rc::downgrade(self);
+        account.connect_activate(move |_, _| {
+            if let Some(me) = me_account.upgrade() {
+                me.account_dialog();
+            }
+        });
+        self.window.add_action(&account);
         let rate = gio::SimpleAction::new("rate", None);
         let me = Rc::downgrade(self);
         rate.connect_activate(move |_, _| {
@@ -2798,6 +2808,7 @@ impl Ui {
         self.on_half.set(if parts { None } else { self.half_for(&next).map(|h| h.0) });
         self.current_uri.replace(uri);
         *self.current.borrow_mut() = Some(next.clone());
+        self.unsave_waiting();
         self.show_current(&next);
         self.load_lyrics(&next, gen);
         self.note_played(&next);
@@ -3666,6 +3677,11 @@ impl Ui {
         self.splitting_dialog();
     }
 
+    /// The sync started and the account's foot kept up (the window's set up).
+    pub fn start_account(self: &Rc<Self>) {
+        self.start_sync();
+    }
+
     /// Searches Liked Songs for `q` (screenshots).
     pub fn find_liked(&self, q: &str) {
         self.stack.set_visible_child_name("liked");
@@ -4306,6 +4322,7 @@ impl Ui {
                     p.stop();
                 }
                 *self.current.borrow_mut() = None;
+                self.unsave_waiting();
             }
             Some(Removed::Before | Removed::After) => {}
         }
@@ -5138,6 +5155,7 @@ impl Ui {
         self.kbps.set(0);
         self.quality_known.set(false);
         *self.current.borrow_mut() = Some(t.clone());
+        self.unsave_waiting();
         self.show_current(&t);
         self.load_lyrics(&t, gen);
         self.note_played(&t);

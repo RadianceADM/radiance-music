@@ -48,6 +48,7 @@ use radiance_engine::settings;
 use radiance_engine::setup;
 use radiance_engine::share;
 use radiance_engine::split;
+use radiance_engine::sync;
 use radiance_engine::two_part;
 use radiance_engine::storage;
 use radiance_engine::track;
@@ -1310,6 +1311,7 @@ fn main() -> glib::ExitCode {
         watch::start(&ui.window);
         ui.window.present();
         radiance_engine::online::start(); // counted as open, on its own thread (nothing for test runs)
+        ui.start_account();
         // RADIANCE_DEV_ACTS="play;voice:novocals;wait:3;next;mixer;shot:FILE;wait:40;shot:FILE;quit": a real run (it
         // plays, saves and splits, unlike a screenshot copy) acted out a step a second (checks on the build server)
         if let (None, Ok(acts)) = (&shot, std::env::var("RADIANCE_DEV_ACTS")) {
@@ -1356,6 +1358,10 @@ fn main() -> glib::ExitCode {
             }
             if std::env::var_os("RADIANCE_SHOT_RECORDINGS").is_some() {
                 ui.shot_recordings();
+            }
+            // RADIANCE_SHOT_ACCOUNT=signed-out|synced|waiting|problem: Account open in that state (nothing is sent)
+            if std::env::var_os("RADIANCE_SHOT_ACCOUNT").is_some() {
+                ui.shot_account();
             }
             // RADIANCE_SHOT_SERVERS=1: Servers… open (RADIANCE_SHOT_PAGE=server: the first server's page)
             if std::env::var_os("RADIANCE_SHOT_SERVERS").is_some() {

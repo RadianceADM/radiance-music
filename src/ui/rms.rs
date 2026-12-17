@@ -1949,6 +1949,7 @@ impl Ui {
         self.restore_at.set(None);
         self.queue.borrow_mut().restore(vec![t.clone()], 0);
         *self.current.borrow_mut() = Some(t.clone());
+        self.unsave_waiting();
         self.on_half.set(None);
         self.on_stems.set(false);
         self.show_current(t);
@@ -2135,6 +2136,7 @@ impl Ui {
                 let gen = self.play_gen.get() + 1;
                 self.play_gen.set(gen);
                 *self.current.borrow_mut() = Some(t.clone());
+                self.unsave_waiting();
                 self.show_current(&t);
                 self.load_lyrics(&t, gen);
                 self.restored.set(true);

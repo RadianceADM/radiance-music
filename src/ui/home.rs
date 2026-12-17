@@ -179,6 +179,7 @@ impl Ui {
         let corner = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         corner.append(&self.mixer_list);
         corner.append(&self.split_card);
+        corner.append(&self.account_foot());
         side.add_bottom_bar(&corner);
 
         // content
@@ -917,6 +918,7 @@ impl Ui {
         self.queue.borrow_mut().set_tracks(s.queue, s.index);
         let t = self.saved_copy(&t);
         *self.current.borrow_mut() = Some(t.clone());
+        self.unsave_waiting();
         self.show_current(&t);
         self.load_lyrics(&t, self.play_gen.get()); // its lyrics up already, before play is pressed
         self.restored.set(true);
