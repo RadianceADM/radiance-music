@@ -501,6 +501,17 @@ fn songs_of(c: &Connection, id: i64) -> rusqlite::Result<Vec<(String, String)>> 
     Ok(v)
 }
 
+/// A song as the account gave it, made safe to keep here: it must be the song its key says, and nothing that only
+/// means something on one device (its saved file) is taken from another.
+fn remote_track(key: &str, text: &str) -> Option<Track> {
+    let mut t = track(text.to_string())?;
+    if t.key() != key {
+        return None;
+    }
+    t.file = None;
+    Some(t)
+}
+
 /// Changes made here not sent yet: likes and unlikes; playlists made, changed or deleted.
 fn unsent_in(c: &Connection) -> rusqlite::Result<(Vec<LikeRow>, Vec<PlaylistRow>)> {
     let mut likes = Vec::new();
@@ -565,8 +576,12 @@ fn apply_like_in(c: &Connection, remote: &LikeRow) -> rusqlite::Result<RemoteLik
             RemoteLike::Same
         } else {
             // the song as kept here if it was here before (its saved file), else as the account has it
-            let text = gone.as_ref().map(|g| g.0.clone()).unwrap_or_else(|| remote.track.clone());
-            let Some(t) = track(text.clone()) else { return Ok(RemoteLike::Same) };
+            let Some((t, text)) = (match &gone {
+                Some((kept, _)) => track(kept.clone()).map(|t| (t, kept.clone())),
+                None => remote_track(&remote.key, &remote.track).map(|t| { let text = json(&t); (t, text) }),
+            }) else {
+                return Ok(RemoteLike::Same);
+            };
             let place: i64 = tx.query_row("SELECT COUNT(*) FROM liked WHERE liked_at > ?1", params![merged.liked_at_ms], |r| r.get(0))?;
             tx.execute("UPDATE liked SET place = place + 1 WHERE place >= ?1", params![place])?;
             tx.execute(
@@ -588,7 +603,13 @@ fn apply_like_in(c: &Connection, remote: &LikeRow) -> rusqlite::Result<RemoteLik
                 t.map(RemoteLike::Removed).unwrap_or(RemoteLike::Same)
             }
             None => {
-                let text = gone.as_ref().map(|g| g.0.clone()).unwrap_or_else(|| remote.track.clone());
+                let text = match &gone {
+                    Some((kept, _)) => kept.clone(),
+                    None => match remote_track(&remote.key, &remote.track) {
+                        Some(t) => json(&t),
+                        None => return Ok(RemoteLike::Same),
+                    },
+                };
                 tx.execute(
                     "INSERT INTO liked_gone (key, track, gone_at, sent) VALUES (?1, ?2, ?3, 1) ON CONFLICT(key) DO UPDATE SET gone_at = MAX(gone_at, excluded.gone_at)",
                     params![remote.key, text, g],
@@ -637,9 +658,14 @@ fn apply_playlist_in(c: &Connection, remote: &PlaylistRow) -> rusqlite::Result<b
                 tx.last_insert_rowid()
             }
         };
+        // a song already in this playlist here keeps how it's kept here; one from the account is made safe first
+        let mine: std::collections::HashMap<String, String> = local.as_ref().map(|l| l.songs.iter().cloned().collect()).unwrap_or_default();
         tx.execute("DELETE FROM playlist_songs WHERE playlist = ?1", params![id])?;
-        for (i, (key, text)) in merged.songs.iter().enumerate() {
-            tx.execute("INSERT OR IGNORE INTO playlist_songs (playlist, place, key, track) VALUES (?1, ?2, ?3, ?4)", params![id, i as i64, key, text])?;
+        let mut place = 0i64;
+        for (key, text) in &merged.songs {
+            let Some(kept) = mine.get(key).cloned().or_else(|| remote_track(key, text).map(|t| json(&t))) else { continue };
+            tx.execute("INSERT OR IGNORE INTO playlist_songs (playlist, place, key, track) VALUES (?1, ?2, ?3, ?4)", params![id, place, key, kept])?;
+            place += 1;
         }
         tx.execute("DELETE FROM playlists_gone WHERE uid = ?1 AND gone_at < ?2", params![merged.uid, merged.changed_at_ms])?;
     }
@@ -1059,5 +1085,46 @@ mod tests {
         assert!(apply_playlist_in(&c, &PlaylistRow { gone_at_ms: Some(200), ..p.clone() }).unwrap());
         let left: i64 = c.query_row("SELECT COUNT(*) FROM playlists", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_remote_song_never_brings_a_file_path() {
+        let c = fresh();
+        let mut evil = song("x");
+        evil.file = Some("/home/me/.ssh/id_ed25519".into());
+        let r = LikeRow { key: "yt:x".into(), track: json(&evil), liked_at_ms: 100, gone_at_ms: None };
+        match apply_like_in(&c, &r).unwrap() {
+            RemoteLike::Added(t) => assert_eq!(t.file, None),
+            other => panic!("{other:?}"),
+        }
+        let kept: String = c.query_row("SELECT track FROM liked WHERE key = 'yt:x'", [], |r| r.get(0)).unwrap();
+        assert!(!kept.contains("id_ed25519"));
+        // an unlike from the account can't leave one in liked_gone either
+        let r2 = LikeRow { key: "yt:y".into(), track: json(&Track { file: Some("/etc/passwd".into()), ..song("y") }), liked_at_ms: 1, gone_at_ms: Some(2) };
+        apply_like_in(&c, &r2).unwrap();
+        let gone: String = c.query_row("SELECT track FROM liked_gone WHERE key = 'yt:y'", [], |r| r.get(0)).unwrap();
+        assert!(!gone.contains("passwd"));
+    }
+
+    #[test]
+    fn a_remote_song_must_match_its_key() {
+        let c = fresh();
+        let r = LikeRow { key: "yt:x".into(), track: json(&song("other")), liked_at_ms: 100, gone_at_ms: None };
+        assert!(matches!(apply_like_in(&c, &r).unwrap(), RemoteLike::Same));
+        assert!(keys(&c).is_empty());
+    }
+
+    #[test]
+    fn remote_playlist_songs_carry_no_file_and_match_their_keys() {
+        let c = fresh();
+        let mut evil = song("a");
+        evil.file = Some("/etc/shadow".into());
+        let p = PlaylistRow { uid: "u-2".into(), name: "P".into(), songs: vec![("yt:a".into(), json(&evil)), ("yt:zzz".into(), json(&song("b")))], changed_at_ms: 100, gone_at_ms: None };
+        apply_playlist_in(&c, &p).unwrap();
+        let mut q = c.prepare("SELECT key, track FROM playlist_songs").unwrap();
+        let rows: Vec<(String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().filter_map(|r| r.ok()).collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "yt:a");
+        assert!(!rows[0].1.contains("shadow"));
     }
 }
