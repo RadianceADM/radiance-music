@@ -120,6 +120,20 @@ picks the cleaner one at equal CPU; the voice uses PSOLA either way (best for on
 - **Speakers vs headphones:** asked once on the first Sing ("Headphones" / "Speakers"); Speakers starts with
   Hear myself off.
 
+## Owner's answers on listening (dialog 2026-12-17)
+
+"3 pero dapat maiwasan ang feedback noise tsaka dapat wala latency":
+- **Output is chosen in Settings › Microphone**; the AIR is the default whenever it's connected. In Sing the
+  song and the voice go out together on the chosen output (ASIO when it's the AIR).
+- **No feedback noise, whatever the output:** besides the first-Sing Headphones/Speakers question, the voice
+  chain gets a **howl guard**: it watches for a steady growing tone (feedback building), notches that
+  frequency within ~100 ms and, if it keeps growing, ducks the voice and says "Feedback: move the mic away
+  or turn the speakers down". Checked with a test that feeds the output back into the input.
+- **No latency the singer can hear:** on the AIR via ASIO the sound path stays ≤ 10 ms target (20 ms the
+  most). When the chosen output can't get there (PC speakers over WASAPI), Sing says so and offers
+  **Use the interface's monitor**: the AIR's direct monitor gives the dry voice with zero delay and the
+  auto-tune/reverb go into the recording only.
+
 ## Left to the builder
 
 Block sizes, the DSP algorithms' details within the targets above, the score's weights, file layout of the
