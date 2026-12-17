@@ -216,3 +216,24 @@ fn transpose_moves_the_playing_song() {
     let cents = 1200.0 * (hz / (330.0 * 2f32.powf(0.25))).log2();
     assert!(cents.abs() <= 5.0, "{hz} Hz, {cents} cents");
 }
+
+#[test]
+fn a_recording_keeps_the_song_and_the_voice() {
+    let _g = setup();
+    let music = base().join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    radiance_engine::library::set_music_dir(Some(music.clone()));
+    let _ = std::env::remove_var("RADIANCE_RECORD_VOICE");
+    let (mic, _, _) = start(tone_mic(220, None));
+    let song = radiance_engine::track::Track { source: radiance_engine::track::Source::YouTube, id: "rec".into(), title: "Bituin".into(), artist: "Ana".into(), album: String::new(), seconds: 6, art: String::new(), format: String::new(), file: None, video: false, genres: None };
+    let path = radiance_engine::karaoke::record::start_recording(&song).unwrap();
+    play_song(&base().join("rec-song.raw"), 2.0, &[]);
+    drop(mic);
+    assert_eq!(radiance_engine::karaoke::record::stop_recording().as_deref(), Some(path.as_path()));
+    assert!(path.starts_with(music.join("Karaoke")), "{path:?}");
+    assert!(path.file_name().unwrap().to_string_lossy().starts_with("Ana - Bituin 20"), "{path:?}");
+    // a FLAC with ~2 s of sound in it
+    let len = std::fs::metadata(&path).unwrap().len();
+    assert!(len > 20_000, "{len} bytes");
+    assert_eq!(radiance_engine::karaoke::record::stop_recording(), None);
+}

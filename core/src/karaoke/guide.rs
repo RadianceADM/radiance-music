@@ -68,6 +68,22 @@ pub fn guide_melody(vocals_mono: &[f32], rate: u32) -> Vec<GuideNote> {
     notes
 }
 
+/// The notes as kept beside a song: `[[start, end, midi], …]`.
+pub fn to_json(notes: &[GuideNote]) -> String {
+    serde_json::Value::Array(notes.iter().map(|n| serde_json::json!([n.start, n.end, n.midi])).collect()).to_string()
+}
+
+/// Notes kept with to_json (an unreadable file: none).
+pub fn from_json(text: &str) -> Vec<GuideNote> {
+    let Ok(serde_json::Value::Array(rows)) = serde_json::from_str(text) else { return Vec::new() };
+    rows.iter()
+        .filter_map(|r| {
+            let (start, end, midi) = (r.get(0)?.as_f64()?, r.get(1)?.as_f64()?, r.get(2)?.as_f64()?);
+            (end > start && start >= 0.0 && (0.0..128.0).contains(&midi)).then_some(GuideNote { start, end, midi: midi as f32 })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +110,14 @@ mod tests {
             assert!((n.end - end).abs() <= 0.030, "note {i} ends at {}", n.end);
             assert!((n.midi - want).abs() <= 0.1, "note {i} is {}", n.midi);
         }
+    }
+
+    #[test]
+    fn notes_keep_in_json() {
+        let notes = vec![GuideNote { start: 0.25, end: 0.5, midi: 60.5 }, GuideNote { start: 1.0, end: 2.125, midi: 67.0 }];
+        assert_eq!(from_json(&to_json(&notes)), notes);
+        assert!(from_json("not json").is_empty());
+        // a note that ends before it starts isn't kept
+        assert!(from_json("[[2.0, 1.0, 60.0]]").is_empty());
     }
 }

@@ -7,6 +7,7 @@ pub mod guide;
 pub mod howl;
 pub mod key;
 pub mod pitch;
+pub mod score;
 pub mod shift;
 pub mod tune;
 pub mod voice;

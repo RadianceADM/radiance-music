@@ -40,6 +40,9 @@ CREATE TABLE IF NOT EXISTS lyrics_checked (key TEXT PRIMARY KEY, at INTEGER NOT 
 CREATE TABLE IF NOT EXISTS videos (video_id TEXT PRIMARY KEY, song_key TEXT NOT NULL, file TEXT NOT NULL, saved_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS six_parts (key TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS two_parts (key TEXT PRIMARY KEY, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sing_keys (key TEXT PRIMARY KEY, root INTEGER NOT NULL, minor INTEGER NOT NULL, fixed INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sing_best (key TEXT PRIMARY KEY, score INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sing_recordings (file TEXT PRIMARY KEY, key TEXT NOT NULL, at INTEGER NOT NULL, score INTEGER NOT NULL);
 ";
 
 fn dir() -> PathBuf {
@@ -399,6 +402,84 @@ pub fn add_skip(key: &str) {
     write(|c| c.execute("INSERT INTO skips (key, at) VALUES (?1, ?2)", params![key, now()]).map(|_| ()));
 }
 
+/// A song's key for Sing: (root 0–11, minor, fixed by the singer with the key picker). None: not found yet.
+pub fn sing_key(key: &str) -> Option<(u8, bool, bool)> {
+    with(|c| sing_key_in(c, key)).flatten()
+}
+
+fn sing_key_in(c: &Connection, key: &str) -> rusqlite::Result<Option<(u8, bool, bool)>> {
+    c.query_row("SELECT root, minor, fixed FROM sing_keys WHERE key = ?1", params![key], |r| Ok((r.get::<_, i64>(0)?.rem_euclid(12) as u8, r.get::<_, i64>(1)? != 0, r.get::<_, i64>(2)? != 0))).optional()
+}
+
+/// Keeps a song's key (`fixed`: the singer chose it; a found key never replaces a fixed one).
+pub fn set_sing_key(key: &str, root: u8, minor: bool, fixed: bool) {
+    write(|c| set_sing_key_in(c, key, root, minor, fixed));
+}
+
+fn set_sing_key_in(c: &Connection, key: &str, root: u8, minor: bool, fixed: bool) -> rusqlite::Result<()> {
+    if !fixed && sing_key_in(c, key)?.is_some_and(|k| k.2) {
+        return Ok(()); // the singer's own choice stays
+    }
+    c.execute("INSERT OR REPLACE INTO sing_keys (key, root, minor, fixed) VALUES (?1, ?2, ?3, ?4)", params![key, root % 12, minor as i64, fixed as i64]).map(|_| ())
+}
+
+/// A song's best score in Sing.
+pub fn sing_best(key: &str) -> Option<u8> {
+    with(|c| sing_best_in(c, key)).flatten()
+}
+
+fn sing_best_in(c: &Connection, key: &str) -> rusqlite::Result<Option<u8>> {
+    c.query_row("SELECT score FROM sing_best WHERE key = ?1", params![key], |r| Ok(r.get::<_, i64>(0)?.clamp(0, 100) as u8)).optional()
+}
+
+/// A score sung: kept when it's the song's best. True: a new best.
+pub fn sing_scored(key: &str, score: u8) -> bool {
+    if shot() {
+        return false;
+    }
+    with(|c| sing_scored_in(c, key, score, now())).unwrap_or(false)
+}
+
+fn sing_scored_in(c: &Connection, key: &str, score: u8, at: i64) -> rusqlite::Result<bool> {
+    if sing_best_in(c, key)?.is_some_and(|b| b >= score) {
+        return Ok(false);
+    }
+    c.execute("INSERT OR REPLACE INTO sing_best (key, score, at) VALUES (?1, ?2, ?3)", params![key, score.min(100), at])?;
+    Ok(true)
+}
+
+/// A recording made in Sing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SingRecording {
+    pub file: String,
+    pub key: String,
+    pub at: i64,
+    pub score: u8,
+}
+
+pub fn add_sing_recording(r: &SingRecording) {
+    write(|c| add_sing_recording_in(c, r));
+}
+
+fn add_sing_recording_in(c: &Connection, r: &SingRecording) -> rusqlite::Result<()> {
+    c.execute("INSERT OR REPLACE INTO sing_recordings (file, key, at, score) VALUES (?1, ?2, ?3, ?4)", params![r.file, r.key, r.at, r.score.min(100)]).map(|_| ())
+}
+
+/// Sing's recordings, newest first (those whose file is gone are left out).
+pub fn sing_recordings() -> Vec<SingRecording> {
+    with(sing_recordings_in).unwrap_or_default().into_iter().filter(|r| std::path::Path::new(&r.file).exists()).collect()
+}
+
+fn sing_recordings_in(c: &Connection) -> rusqlite::Result<Vec<SingRecording>> {
+    let mut q = c.prepare("SELECT file, key, at, score FROM sing_recordings ORDER BY at DESC")?;
+    let rows = q.query_map([], |r| Ok(SingRecording { file: r.get(0)?, key: r.get(1)?, at: r.get(2)?, score: r.get::<_, i64>(3)?.clamp(0, 100) as u8 }))?;
+    rows.collect()
+}
+
+pub fn forget_sing_recording(file: &str) {
+    write(|c| c.execute("DELETE FROM sing_recordings WHERE file = ?1", params![file]).map(|_| ()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,5 +519,27 @@ mod tests {
         }
         let n: i64 = c.query_row("SELECT COUNT(*) FROM plays", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn sing_keys_scores_and_recordings() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        assert_eq!(sing_key_in(&c, "yt:a").unwrap(), None);
+        set_sing_key_in(&c, "yt:a", 9, true, false).unwrap();
+        assert_eq!(sing_key_in(&c, "yt:a").unwrap(), Some((9, true, false)));
+        // the singer's own key stays, a found one doesn't replace it
+        set_sing_key_in(&c, "yt:a", 0, false, true).unwrap();
+        set_sing_key_in(&c, "yt:a", 7, false, false).unwrap();
+        assert_eq!(sing_key_in(&c, "yt:a").unwrap(), Some((0, false, true)));
+        // the best score is kept
+        assert!(sing_scored_in(&c, "yt:a", 61, 10).unwrap());
+        assert!(!sing_scored_in(&c, "yt:a", 40, 11).unwrap());
+        assert!(sing_scored_in(&c, "yt:a", 88, 12).unwrap());
+        assert_eq!(sing_best_in(&c, "yt:a").unwrap(), Some(88));
+        let r = |f: &str, at| SingRecording { file: f.into(), key: "yt:a".into(), at, score: 70 };
+        add_sing_recording_in(&c, &r("/x/1.flac", 5)).unwrap();
+        add_sing_recording_in(&c, &r("/x/2.flac", 9)).unwrap();
+        assert_eq!(sing_recordings_in(&c).unwrap(), vec![r("/x/2.flac", 9), r("/x/1.flac", 5)]);
     }
 }

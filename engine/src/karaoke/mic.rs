@@ -377,6 +377,7 @@ fn listen(voice: &gst::Element, shared: Arc<Shared>) {
         if let Some(tap) = shared.tap.lock().unwrap().as_mut() {
             tap(&mono);
         }
+        super::record::voice_block(&mono);
         let heard = shared.hear.load(Ordering::Relaxed);
         // every channel gets the voice (or quiet when it isn't heard through the app)
         for (frame, v) in bytes.chunks_exact_mut(4 * channels).zip(&mono) {

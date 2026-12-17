@@ -1016,6 +1016,24 @@ impl Player {
         if let Some(keeper) = pipeline.by_name("keeper") {
             keep.clone().listen(&keeper);
         }
+        // Sing's recording: the song as heard (karaoke/record.rs; nothing happens unless one is going)
+        if let Some(pad) = pipeline.by_name("keeper").and_then(|k| k.static_pad("src")) {
+            pad.add_probe(gst::PadProbeType::BUFFER, |pad, info| {
+                if !crate::karaoke::record::recording() {
+                    return gst::PadProbeReturn::Ok;
+                }
+                let caps = pad.current_caps();
+                let s = caps.as_ref().and_then(|c| c.structure(0));
+                let (Some(rate), Some(ch)) = (s.and_then(|s| s.get::<i32>("rate").ok()), s.and_then(|s| s.get::<i32>("channels").ok())) else { return gst::PadProbeReturn::Ok };
+                if let Some(gst::PadProbeData::Buffer(b)) = info.data.as_ref() {
+                    if let Ok(map) = b.map_readable() {
+                        let samples: Vec<f32> = map.as_slice().chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+                        crate::karaoke::record::song_block(rate.max(1) as u32, ch.max(1) as usize, &samples);
+                    }
+                }
+                gst::PadProbeReturn::Ok
+            });
+        }
         // recording (tests): every sample as it reaches the sink, raw (32-bit float, interleaved)
         if let (Some(f), Some(out)) = (&record, pipeline.by_name("sound")) {
             if let (Ok(file), Some(pad)) = (std::fs::File::create(f), out.static_pad("sink")) {
