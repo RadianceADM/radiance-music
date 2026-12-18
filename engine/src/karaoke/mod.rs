@@ -2,6 +2,7 @@
 
 pub mod mic;
 pub mod record;
+pub mod session;
 pub mod transpose;
 
 use std::path::{Path, PathBuf};
