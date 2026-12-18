@@ -6,9 +6,8 @@
 //! The mic's pipeline lives on a thread of its own: it watches the pipeline's messages, and when the mic goes
 //! (unplugged, the driver lost) it says so and tries again every second until it's back.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use gst::prelude::*;
@@ -184,6 +183,79 @@ pub fn with_chosen(mut found: Vec<AudioDevice>, chosen: Option<&str>) -> Vec<Aud
     found
 }
 
+/// What a rebuild of the mic's pipeline does about a device: use it, use the system's own, or wait for it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Want {
+    Device(AudioDevice),
+    System,
+    Wait,
+}
+
+/// The device the mic uses (`input`: a mic, else a speaker). `before`: None at the first start; else what it started
+/// on (Some(None): the system's own). Once started on a device, only that device (by id, or the same hardware) will
+/// do, and a rebuild waits for it. At the first start the one chosen, else the AIR, else the system's own; a chosen
+/// mic that isn't there (and no AIR) is Wait: no mic, never a different one.
+pub fn want_device(list: &[AudioDevice], chosen: Option<&str>, before: Option<Option<&AudioDevice>>, input: bool) -> Want {
+    let usable = |d: &&AudioDevice| !(input && d.name.starts_with("Monitor of "));
+    match before {
+        Some(Some(b)) => list
+            .iter()
+            .find(|d| d.id == b.id)
+            .or_else(|| list.iter().filter(usable).filter(|d| same_hardware(&d.name, &b.name)).max_by_key(|d| d.asio))
+            .map(|d| Want::Device(d.clone()))
+            .unwrap_or(Want::Wait),
+        Some(None) => chosen.and_then(|c| list.iter().find(|d| d.id == c)).map(|d| Want::Device(d.clone())).unwrap_or(Want::System),
+        None => {
+            let found = if input { pick_input(list, chosen) } else { pick_output(list, chosen) };
+            match found {
+                Some(d) => Want::Device(d.clone()),
+                None if input && chosen.is_some() => Want::Wait,
+                None => Want::System,
+            }
+        }
+    }
+}
+
+/// An ASIO input's shared-driver twin for `channel` (0-based): the one of the interface's pairs ("Line 1/2 (…)",
+/// "Line 3/4 (…)") that holds the channel, and the channel's place in it; else the first of the interface.
+pub fn shared_twin<'a>(list: &'a [AudioDevice], asio: &AudioDevice, channel: u8) -> Option<(&'a AudioDevice, u8)> {
+    let same: Vec<&AudioDevice> = list.iter().filter(|d| !d.asio && !d.name.starts_with("Monitor of ") && same_hardware(&d.name, &asio.name)).collect();
+    let low = channel / 2 * 2;
+    let pair = format!("line {}/{}", low + 1, low + 2);
+    if let Some(d) = same.iter().find(|d| d.name.to_lowercase().contains(&pair)) {
+        return Some((d, channel % 2));
+    }
+    same.first().map(|d| (*d, channel))
+}
+
+/// Mics being closed or still starting: a new mic waits until the one before has let go of its device.
+pub struct Gate {
+    open: Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+impl Gate {
+    pub const fn new() -> Gate {
+        Gate { open: Mutex::new(0), freed: std::sync::Condvar::new() }
+    }
+    /// A mic holds a device now.
+    pub fn enter(&self) {
+        *self.open.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    }
+    /// It let go.
+    pub fn leave(&self) {
+        let mut n = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        *n = n.saturating_sub(1);
+        self.freed.notify_all();
+    }
+    /// Waits until none holds one (false: still held after `limit`).
+    pub fn wait_idle(&self, limit: Duration) -> bool {
+        let guard = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        let (n, _) = self.freed.wait_timeout_while(guard, limit, |n| *n > 0).unwrap_or_else(|e| e.into_inner());
+        *n == 0
+    }
+}
+
 /// How the voice goes: ASIO in and out when the input and output are the same ASIO device, else shared
 /// (WASAPI low-latency / PulseAudio / PipeWire).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -213,7 +285,6 @@ pub struct Mic {
     stop: Arc<AtomicBool>,
     voice: Arc<Mutex<VoiceSettings>>,
     hear: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
 }
 
 /// What the mic's thread works with.
@@ -223,7 +294,14 @@ struct Shared {
     tap: Mutex<Option<Tap>>,
     voice: Arc<Mutex<VoiceSettings>>,
     hear: Arc<AtomicBool>,
+    /// What the mic started on (input, output; Some(None): the system's own): a rebuild waits for the same.
+    started: Mutex<(Option<Option<AudioDevice>>, Option<Option<AudioDevice>>)>,
+    /// Which channel of the input's stream is the mic (0-based).
+    pick: AtomicUsize,
 }
+
+/// The mics holding a device (the one being closed lets go before the next one starts).
+static HELD: Gate = Gate::new();
 
 impl Mic {
     /// Starts the mic as `s` says; an error if it can't start at all (it's said, and nothing runs).
@@ -232,11 +310,30 @@ impl Mic {
         let stop = Arc::new(AtomicBool::new(false));
         let voice = Arc::new(Mutex::new(s.voice));
         let hear = Arc::new(AtomicBool::new(s.hear_myself));
-        let shared = Arc::new(Shared { settings: s, events, tap: Mutex::new(tap), voice: voice.clone(), hear: hear.clone() });
-        let first = build(&shared, false)?;
+        let pick = AtomicUsize::new(s.channel as usize);
+        let shared = Arc::new(Shared { settings: s, events, tap: Mutex::new(tap), voice: voice.clone(), hear: hear.clone(), started: Mutex::new((None, None)), pick });
+        // the mic before lets go of its device first (an ASIO driver is one program's at a time)
+        if !HELD.wait_idle(Duration::from_secs(8)) {
+            crate::log::note("mic: the one before is slow to let go");
+        }
+        HELD.enter();
+        let first = match build(&shared, false) {
+            Ok(f) => f,
+            Err(e) => {
+                HELD.leave();
+                return Err(e);
+            }
+        };
         let st = stop.clone();
-        let thread = std::thread::Builder::new().name("radiance-mic".into()).spawn(move || watch(shared, first, st)).map_err(|e| e.to_string())?;
-        Ok(Mic { stop, voice, hear, thread: Some(thread) })
+        let spawned = std::thread::Builder::new().name("radiance-mic".into()).spawn(move || {
+            watch(shared, first, st);
+            HELD.leave();
+        });
+        if let Err(e) = spawned {
+            HELD.leave();
+            return Err(e.to_string());
+        }
+        Ok(Mic { stop, voice, hear })
     }
 
     /// The voice's settings now (they take effect at the next block).
@@ -251,10 +348,9 @@ impl Mic {
 
 impl Drop for Mic {
     fn drop(&mut self) {
+        // its thread stops by itself (it may be in a device scan): closing never waits for it; the next mic
+        // waits for the device to be let go (HELD)
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 
@@ -324,9 +420,16 @@ fn build(shared: &Arc<Shared>, shared_only: bool) -> Result<(gst::Pipeline, Rout
     let ins = if testing { Vec::new() } else { devices("Audio/Source") };
     let outs = if std::env::var_os("RADIANCE_SILENT").is_some() { Vec::new() } else { devices("Audio/Sink") };
     let out_list: Vec<AudioDevice> = outs.iter().map(|(d, _)| d.clone()).collect();
-    let out = pick_output(&out_list, s.output.as_deref()).cloned();
     let in_list: Vec<AudioDevice> = ins.iter().map(|(d, _)| d.clone()).collect();
-    let input = pick_input(&in_list, s.input.as_deref()).cloned();
+    // the devices it started on, or the ones chosen; if they're not there, it waits for them (never other ones)
+    let (was_in, was_out) = shared.started.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let want_out = want_device(&out_list, s.output.as_deref(), was_out.as_ref().map(|d| d.as_ref()), false);
+    let want_in = if testing { Want::System } else { want_device(&in_list, s.input.as_deref(), was_in.as_ref().map(|d| d.as_ref()), true) };
+    let (out, input) = match (want_out, want_in) {
+        (Want::Wait, _) => return Err("the output isn't connected".into()),
+        (_, Want::Wait) => return Err("the microphone isn't connected".into()),
+        (o, i) => (if let Want::Device(d) = o { Some(d) } else { None }, if let Want::Device(d) = i { Some(d) } else { None }),
+    };
     // ASIO both ways when it's one ASIO device; if it can't start (busy, gone), shared, with its delay said
     let mut tries = vec![route(input.as_ref(), out.as_ref())];
     if tries[0] == Route::Asio {
@@ -337,6 +440,7 @@ fn build(shared: &Arc<Shared>, shared_only: bool) -> Result<(gst::Pipeline, Rout
     }
     let mut last = String::new();
     for r in tries {
+        shared.pick.store(s.channel as usize, Ordering::Relaxed);
         let out_dev = match (&out, r) {
             (Some(o), Route::Asio) => outs.iter().find(|(d, _)| d.id == o.id).map(|(_, g)| g.clone()),
             // shared: the same device by its shared driver
@@ -344,14 +448,18 @@ fn build(shared: &Arc<Shared>, shared_only: bool) -> Result<(gst::Pipeline, Rout
             (None, _) => None,
         };
         let in_dev = input.as_ref().and_then(|i| match r {
-            // the same input by its shared driver
-            Route::Shared if i.asio => ins.iter().find(|(d, _)| !d.asio && !d.name.starts_with("Monitor of ") && same_hardware(&d.name, &i.name)),
+            // the same input by its shared driver: the pair holding the channel, and the channel's place in it
+            Route::Shared if i.asio => shared_twin(&in_list, i, s.channel).and_then(|(twin, at)| {
+                shared.pick.store(at as usize, Ordering::Relaxed);
+                ins.iter().find(|(d, _)| d.id == twin.id)
+            }),
             _ => ins.iter().find(|(d, _)| d.id == i.id),
         });
         let names = format!("{r:?}, in {:?}, out {:?}", in_dev.map(|(d, _)| &d.id), out_dev.as_ref().map(|d| d.display_name()));
         match assemble(shared, in_dev, out_dev.as_ref()) {
             Ok(p) => {
                 crate::log::note(&format!("mic: started ({names})"));
+                *shared.started.lock().unwrap_or_else(|e| e.into_inner()) = (Some(input.clone()), Some(out.clone()));
                 return Ok((p, r));
             }
             Err(e) => {
@@ -415,7 +523,7 @@ fn listen(voice: &gst::Element, shared: Arc<Shared>) {
         let buffer = buffer.make_mut();
         let Ok(mut map) = buffer.map_writable() else { return gst::PadProbeReturn::Ok };
         let bytes = map.as_mut_slice();
-        let pick = (shared.settings.channel as usize).min(channels - 1);
+        let pick = shared.pick.load(Ordering::Relaxed).min(channels - 1);
         // the mic's channel, mono
         let mut mono: Vec<f32> = bytes.chunks_exact(4 * channels).map(|f| f32::from_le_bytes([f[4 * pick], f[4 * pick + 1], f[4 * pick + 2], f[4 * pick + 3]])).collect();
         let settings = *shared.voice.lock().unwrap();
@@ -571,6 +679,79 @@ mod tests {
         assert_eq!(route(Some(&air), Some(&air)), Route::Asio);
         assert_eq!(route(Some(&shared), Some(&air)), Route::Shared);
         assert_eq!(route(None, Some(&air)), Route::Shared);
+    }
+
+    fn named(id: &str, name: &str, asio: bool) -> AudioDevice {
+        AudioDevice { id: id.into(), name: name.into(), asio, channels: 2 }
+    }
+
+    #[test]
+    fn a_mic_that_started_on_the_air_waits_for_it() {
+        let air = dev("asio:M-Audio AIR 192 6 ASIO", true);
+        let webcam = dev("wasapi:Microphone (Webcam)", false);
+        // the AIR is unplugged: only the webcam is left: wait, never the webcam
+        assert_eq!(want_device(&[webcam.clone()], None, Some(Some(&air)), true), Want::Wait);
+        assert_eq!(want_device(&[], None, Some(Some(&air)), true), Want::Wait);
+        // it's back
+        assert_eq!(want_device(&[webcam.clone(), air.clone()], None, Some(Some(&air)), true), Want::Device(air.clone()));
+        // back under its shared driver's name: the same hardware
+        let shared = dev("wasapi:Line 1/2 (M-Audio AIR 192 6)", false);
+        assert_eq!(want_device(&[webcam.clone(), shared.clone()], None, Some(Some(&air)), true), Want::Device(shared));
+        // the chosen one is unplugged
+        let usb = dev("wasapi:USB Mic", false);
+        assert_eq!(want_device(&[webcam.clone()], Some("wasapi:USB Mic"), Some(Some(&usb)), true), Want::Wait);
+        assert_eq!(want_device(&[webcam, usb.clone()], Some("wasapi:USB Mic"), Some(Some(&usb)), true), Want::Device(usb));
+    }
+
+    #[test]
+    fn the_system_default_is_for_when_nothing_was_chosen_and_no_air_was_there() {
+        let webcam = dev("wasapi:Microphone (Webcam)", false);
+        let air = dev("asio:M-Audio AIR 192 6 ASIO", true);
+        // first start
+        assert_eq!(want_device(&[webcam.clone()], None, None, true), Want::System);
+        assert_eq!(want_device(&[webcam.clone(), air.clone()], None, None, true), Want::Device(air.clone()));
+        // a chosen input that's absent and no AIR: no mic, not another one
+        assert_eq!(want_device(&[webcam.clone()], Some("wasapi:Gone"), None, true), Want::Wait);
+        // (the AIR is there: it stands in at the first start)
+        assert_eq!(want_device(&[webcam.clone(), air.clone()], Some("wasapi:Gone"), None, true), Want::Device(air));
+        // a speaker that's absent doesn't stop the mic: the system's own
+        assert_eq!(want_device(&[], Some("wasapi:Gone"), None, false), Want::System);
+        // started on the system's own: it stays there
+        assert_eq!(want_device(&[webcam], None, Some(None), true), Want::System);
+    }
+
+    #[test]
+    fn the_shared_twin_is_the_pair_holding_the_channel() {
+        let asio = dev("asio:M-Audio AIR 192 6 ASIO", true);
+        let list = [
+            named("w:Monitor of M-Audio AIR 192 6", "Monitor of M-Audio AIR 192 6", false),
+            named("w:a", "Line 1/2 (M-Audio AIR 192 6)", false),
+            named("w:b", "Line 3/4 (M-Audio AIR 192 6)", false),
+            named("w:c", "Microphone (Webcam)", false),
+        ];
+        let pick = |ch| shared_twin(&list, &asio, ch).map(|(d, i)| (d.id.clone(), i));
+        assert_eq!(pick(0), Some(("w:a".into(), 0)));
+        assert_eq!(pick(1), Some(("w:a".into(), 1)));
+        assert_eq!(pick(2), Some(("w:b".into(), 0)));
+        assert_eq!(pick(3), Some(("w:b".into(), 1)));
+        // no pair holds it (5/6 isn't listed): the first of the interface, the channel as it was
+        assert_eq!(pick(4), Some(("w:a".into(), 4)));
+        assert_eq!(shared_twin(&list[3..], &asio, 0), None);
+    }
+
+    #[test]
+    fn a_new_mic_waits_for_the_one_closing() {
+        let gate = Arc::new(Gate::new());
+        assert!(gate.wait_idle(Duration::from_millis(10)), "nothing is held");
+        gate.enter();
+        assert!(!gate.wait_idle(Duration::from_millis(50)));
+        let g = gate.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            g.leave();
+        });
+        assert!(gate.wait_idle(Duration::from_secs(5)));
+        t.join().unwrap();
     }
 
     #[test]
