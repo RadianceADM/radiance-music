@@ -40,8 +40,10 @@ use crate::track::{Source, Track};
 
 mod party;
 mod rms;
+mod sing;
 pub use party::{PartyCard, PartyNext, PartyReaction, PartyState};
 pub use rms::{ServerPage, ServerRow, ServersState};
+pub use sing::{SingCard, SingFrame, SingStage, SingState};
 
 /// What changed (read it again with the getter of the same name).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -86,6 +88,8 @@ pub enum Change {
     Servers,
     /// The listening party you're in, or a server's party card (stage 4c-2).
     Party,
+    /// Sing: its stage, key, banner, bar or score card (the lane and the meter: sing_frame()).
+    Sing,
 }
 
 /// Share Songs with a Phone as its dialog shows it (stage 4b, the Linux app's src/ui/sharing.rs): which way, the QR's
@@ -470,6 +474,8 @@ struct View {
     party: PartyState,
     party_cards: HashMap<String, PartyCard>,
     server_pages: HashMap<String, ServerPage>,
+    sing: SingState,
+    sing_frame: SingFrame,
 }
 
 /// Between the app's threads and the engine's.
@@ -592,6 +598,8 @@ impl Controller {
                 party: PartyState::default(),
                 party_cards: HashMap::new(),
                 server_pages: HashMap::new(),
+                sing: SingState::default(),
+                sing_frame: SingFrame::default(),
             }),
             liked_q: Mutex::new(String::new()),
         });
@@ -1623,6 +1631,8 @@ struct Engine {
     rms: rms::Rms,
     /// Listening parties (stage 4c-2, controller/party.rs).
     party: party::Parties,
+    /// Sing (#1758, controller/sing.rs).
+    singing: sing::Singing,
     splitting_two: RefCell<Option<Track>>,
     split_asked: RefCell<HashSet<String>>,
     /// The Mixer's sliders for this run (not kept, as the GTK app's), and the voice button.
@@ -1723,6 +1733,7 @@ impl Engine {
             pulse_for: RefCell::default(),
             rms: rms::Rms::default(),
             party: party::Parties::default(),
+            singing: sing::Singing::default(),
         }
     }
 
@@ -1811,7 +1822,8 @@ impl Engine {
         });
     }
 
-    fn shut_down(&self) {
+    fn shut_down(self: &Rc<Self>) {
+        self.sing_close(); // the mic off, a recording kept
         self.save_session();
         self.let_go_of_video();
         if let Some(p) = self.player.borrow().as_ref() {

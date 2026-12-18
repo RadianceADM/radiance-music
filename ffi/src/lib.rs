@@ -47,6 +47,8 @@ pub enum ChangeKind {
     Servers,
     /// The listening party you're in, or a server page's party card (stage 4c-2).
     Party,
+    /// Sing: its stage, key, banner, bar or score card.
+    Sing,
 }
 
 impl From<Change> for ChangeKind {
@@ -75,6 +77,7 @@ impl From<Change> for ChangeKind {
             Change::Share => ChangeKind::Share,
             Change::Servers => ChangeKind::Servers,
             Change::Party => ChangeKind::Party,
+            Change::Sing => ChangeKind::Sing,
             Change::Suggestions => ChangeKind::Suggestions,
         }
     }

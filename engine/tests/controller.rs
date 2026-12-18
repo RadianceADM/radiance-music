@@ -3343,3 +3343,95 @@ fn a_song_split_on_its_server_is_followed() {
     assert!(until(5.0, || c.servers().rows.is_empty()));
     c.quit();
 }
+
+// ------------------------------------------------------------------ Sing (#1758)
+
+use radiance_core::karaoke::key::Key;
+use radiance_engine::controller::SingStage;
+
+/// The mic is a live test tone (no sound goes out: RADIANCE_SILENT).
+fn tone_mic(c: &Controller) {
+    let mut m = c.mic_settings();
+    m.input = Some("test:196".into());
+    c.set_mic_settings(m);
+}
+
+#[test]
+fn sing_needs_a_song_first() {
+    let _l = setup();
+    let (heard, rx) = listener();
+    let c = Controller::start(heard, Arc::new(Fake::default())).unwrap();
+    if c.now().song.is_none() {
+        c.sing_open();
+        assert!(toasts_for(&c, &rx, 1.0).iter().any(|t| t == "Play a song first, then tap Sing"));
+        assert_eq!(c.sing().stage, SingStage::Closed);
+    }
+    c.quit();
+}
+
+/// The first Sing on a song not split yet: Headphones or Speakers, Split and Sing, then it starts by itself with the
+/// singer turned down; Transpose moves the key; Done Singing puts the singer back.
+#[test]
+fn sing_asks_splits_and_starts_by_itself() {
+    let _l = setup();
+    let t = wav("sing-first", 20.0);
+    let (c, fake, _rx, list) = with_list("sing first", vec![t.clone()]);
+    fake.split_makes_parts.store(true, Ordering::SeqCst);
+    *fake.split_wait.lock().unwrap() = Duration::from_millis(800);
+    let mut m = c.mic_settings();
+    m.headphones = None;
+    c.set_mic_settings(m);
+    tone_mic(&c);
+    c.play_from(list, 0, &t.key());
+    assert!(until(4.0, || c.now().playing), "never got going");
+    c.sing_open();
+    assert!(until(2.0, || c.sing().stage == SingStage::Asking), "{:?}", c.sing());
+    c.sing_listen_on(false);
+    assert!(until(2.0, || c.sing().stage == SingStage::Unsplit), "{:?}", c.sing());
+    let m = c.mic_settings();
+    assert_eq!((m.headphones, m.hear_myself), (Some(false), false), "on speakers the voice isn't sent back out");
+    c.sing_split();
+    assert!(until(2.0, || c.sing().stage == SingStage::Splitting), "{:?}", c.sing());
+    assert!(until(10.0, || c.sing().stage == SingStage::Singing), "it didn't start by itself: {:?}", c.sing());
+    assert!(until(4.0, || gain(&c, "vocals") == 0.0), "the singer is still there: {:?}", c.now().mix.parts);
+    assert!(until(20.0, || c.sing().key.is_some()), "no key: {:?}", c.sing());
+    assert!(until(5.0, || c.sing_frame().level > 0.05 && c.sing_frame().line.iter().any(|(_, m)| m.is_some())), "the mic isn't heard");
+    c.sing_pick_key(Some(Key { root: 9, minor: true }));
+    c.sing_transpose(3);
+    assert!(until(2.0, || c.sing().key_text == "Key: C minor" && c.sing().semis == 3), "{:?}", c.sing());
+    c.sing_close();
+    assert!(until(2.0, || c.sing().stage == SingStage::Closed && gain(&c, "vocals") == 1.0), "{:?} {:?}", c.sing(), c.now().mix.parts);
+    assert_eq!(c.sing_frame().level, 0.0, "the mic is still on");
+    c.quit();
+}
+
+/// Next while singing: Sing goes on with the next song, the guide voice left where it was put; a recording is kept.
+#[test]
+fn sing_goes_on_with_the_next_song() {
+    let _l = setup();
+    let (a, b) = (wav("sing-a", 20.0), wav("sing-b", 20.0));
+    for t in [&a, &b] {
+        make_parts(t, &["music", "vocals"], 20);
+    }
+    let (c, _fake, rx, list) = with_list("sing next", vec![a.clone(), b.clone()]);
+    let mut m = c.mic_settings();
+    m.headphones = Some(true);
+    c.set_mic_settings(m);
+    tone_mic(&c);
+    c.play_from(list, 0, &a.key());
+    assert!(until(4.0, || c.now().playing), "never got going");
+    c.sing_open();
+    assert!(until(20.0, || c.sing().stage == SingStage::Singing && c.sing_frame().level > 0.05), "{:?}", c.sing());
+    c.sing_guide_voice(0.4);
+    assert!(until(2.0, || gain(&c, "vocals") == 0.4), "{:?}", c.now().mix.parts);
+    c.sing_record(true);
+    assert!(until(2.0, || c.sing().recording), "{:?}", c.sing());
+    std::thread::sleep(Duration::from_millis(1500));
+    c.skip(1);
+    assert!(until(5.0, || c.sing().song.as_ref().is_some_and(|s| s.key() == b.key())), "{:?}", c.sing());
+    assert!(!c.sing().recording, "the next song isn't being recorded");
+    assert_eq!(gain(&c, "vocals"), 0.4);
+    assert!(toasts_for(&c, &rx, 2.0).iter().any(|t| t.starts_with("Recording kept: ")));
+    assert!(c.sing_recordings().iter().any(|r| r.key == a.key()));
+    c.quit();
+}

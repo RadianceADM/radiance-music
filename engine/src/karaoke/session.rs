@@ -25,10 +25,17 @@ pub const LANE_AFTER: f64 = 4.0;
 
 /// The mic's level now (0–1, as f32 bits), from its thread.
 static LEVEL: AtomicU32 = AtomicU32::new(0);
+/// Counts every mic start, in any session: only the newest one counts.
+static STARTS: AtomicU32 = AtomicU32::new(0);
 
 /// The mic's loudness now, 0 to 1.
 pub fn level() -> f32 {
     f32::from_bits(LEVEL.load(Ordering::Relaxed))
+}
+
+/// The meter held at a level (screenshots, with no mic).
+pub fn hold_level(x: f32) {
+    LEVEL.store(x.to_bits(), Ordering::Relaxed);
 }
 
 /// What Sing says in its banner, the most pressing first.
@@ -95,8 +102,8 @@ pub struct Session {
     scorer: Option<Scorer>,
     mic: Option<Mic>,
     events: Option<Receiver<SingEvent>>,
-    /// Counts the mic's starts: only the newest one counts.
-    starts: u32,
+    /// This session's newest mic start (0: none yet).
+    start: u32,
     recording: bool,
 }
 
@@ -118,7 +125,7 @@ impl Session {
             scorer: None,
             mic: None,
             events: None,
-            starts: 0,
+            start: 0,
             recording: false,
         }
     }
@@ -137,13 +144,13 @@ impl Session {
         self.mic = None;
         self.events = None;
         (self.lost, self.no_mic, self.late, self.howl) = (false, false, false, HowlState::Quiet);
-        self.starts += 1;
-        self.starts
+        self.start = STARTS.fetch_add(1, Ordering::Relaxed) + 1;
+        self.start
     }
 
     /// The mic start number `n` is done. False: a newer one is on its way (this one stops again).
     pub fn started(&mut self, n: u32, s: Started, settings: &MicSettings) -> bool {
-        if n != self.starts {
+        if n != self.start {
             return false;
         }
         match s.mic {
@@ -160,6 +167,11 @@ impl Session {
             }
         }
         true
+    }
+
+    /// The mic was asked for (it's going, starting, or couldn't).
+    pub fn mic_asked(&self) -> bool {
+        self.start != 0
     }
 
     pub fn has_mic(&self) -> bool {
@@ -233,8 +245,8 @@ impl Session {
         }
     }
 
-    /// The mic's news, for the moment `t` of the song.
-    fn heard(&mut self, e: SingEvent, t: f64, hear_myself: bool) {
+    /// The mic's news, for the moment `t` of the song (tick's; and screenshots').
+    pub fn heard(&mut self, e: SingEvent, t: f64, hear_myself: bool) {
         match e {
             SingEvent::Pitch(m) => {
                 self.sung.push_back((t, m));
@@ -448,6 +460,14 @@ mod tests {
         assert_eq!(s.say(), None);
         assert!(s.started(new, failed(), &MicSettings::default()));
         assert_eq!(s.say(), Some(Say::NoMic));
+    }
+
+    #[test]
+    fn a_mic_start_of_the_song_before_never_counts() {
+        let old = sung().starting();
+        let mut next = sung();
+        next.starting();
+        assert!(!next.started(old, Started { output: None, mic: Err("none here".into()) }, &MicSettings::default()), "the same song sung again is another session");
     }
 
     #[test]

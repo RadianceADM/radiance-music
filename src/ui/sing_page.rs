@@ -3,19 +3,14 @@
 //! Reverb, Guide voice, Mic level, Record. The first Sing asks Headphones or Speakers; a song not split
 //! yet is split first (a few seconds), then Sing starts by itself; the song's end shows the score.
 
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering as AtOrd};
-use std::sync::mpsc::{channel, Receiver};
-use std::sync::{Arc, Mutex};
-
 use super::*;
 use radiance_core::karaoke::guide::GuideNote;
 use radiance_core::karaoke::howl::HowlState;
 use radiance_core::karaoke::key::{Key, Scale, NOTE_NAMES};
-use radiance_core::karaoke::score::Scorer;
 use radiance_core::sing::SungLine;
-use radiance_engine::karaoke::mic::{self, Mic, SingEvent};
-use radiance_engine::karaoke::{self as karaoke, record, transpose, SongForSing};
+use radiance_engine::karaoke::mic::SingEvent;
+use radiance_engine::karaoke::session::{self, Say, Session, LANE_AFTER, LANE_BEFORE};
+use radiance_engine::karaoke::{self as karaoke, SongForSing};
 
 pub const CSS: &str = "
 .sing-page { padding: 12px 18px 14px 18px; }
@@ -41,37 +36,14 @@ const SPLIT_FIRST: &str = "Split this song to sing it";
 const SPLIT_FIRST_BODY: &str = "Sing needs the song's Music and Vocals apart (a few seconds, on this computer). It starts by itself when they're ready.";
 const SPLITTING: &str = "Splitting the song… Sing starts by itself when it's ready.";
 const CANT_SPLIT: &str = "This song can't be split here right now (no internet for the splitter's first download). Try again when you're online.";
-const HOWL: &str = "Feedback: move the mic away or turn the speakers down";
-const MIC_LOST: &str = "Microphone disconnected. Plug it back in: Sing carries on by itself.";
-const FAR: &str = "Your voice comes back late through this output. The interface's own monitor has no delay (turn its Direct Monitor on).";
 const USE_MONITOR: &str = "Use the Interface's Monitor";
-const NO_MIC: &str = "No microphone found. Plug one in, then choose it in Microphone settings.";
 const ASK_TITLE: &str = "Headphones or Speakers?";
 const ASK_BODY: &str = "With speakers, the mic can hear the song and howl. Sing then leaves your voice to the interface's own monitor (Hear Myself off) and guards against feedback. You can change it in Microphone settings.";
 
-/// The mic's level (0–1, as f32 bits), from its thread.
-static LEVEL: AtomicU32 = AtomicU32::new(0);
-
-/// Sing while it's open.
-struct Session {
-    song: Track,
-    mic: Option<Mic>,
-    events: Option<Receiver<SingEvent>>,
-    data: Option<SongForSing>,
+/// The song being sung, with what this page adds to the shared session.
+struct Sung {
+    session: Session,
     lines: Vec<SungLine>,
-    scorer: Option<Scorer>,
-    /// Your voice's pitch over the last seconds: (song time, MIDI).
-    sung: VecDeque<(f64, Option<f32>)>,
-    semis: i8,
-    /// "All notes" chosen instead of the song's key.
-    all_notes: bool,
-    /// Your voice was heard in this song (a score is worth showing).
-    sang: bool,
-    recording: Option<std::path::PathBuf>,
-    howl: HowlState,
-    lost: bool,
-    far: bool,
-    last_at: f64,
     /// A screenshot's fixed moment (no player).
     shot_at: Option<f64>,
 }
@@ -115,11 +87,9 @@ thread_local! {
     static BEFORE: RefCell<Before> = RefCell::default();
     /// The song whose "split it first" is up, and whether Headphones or Speakers is being asked.
     static UNSPLIT: RefCell<Option<String>> = const { RefCell::new(None) };
-    /// Counts the mic's starts: only the newest one counts.
-    static STARTS: Cell<u32> = const { Cell::new(0) };
     static ASKING: Cell<bool> = const { Cell::new(false) };
     static VIEW: RefCell<Option<Rc<View>>> = const { RefCell::new(None) };
-    static NOW: RefCell<Option<Session>> = const { RefCell::new(None) };
+    static NOW: RefCell<Option<Sung>> = const { RefCell::new(None) };
 }
 
 fn view() -> Option<Rc<View>> {
@@ -157,10 +127,6 @@ fn pop_with(rows: &[(&str, &gtk::Widget)]) -> gtk::Popover {
     }
     gtk::Popover::builder().child(&col).build()
 }
-
-/// Seconds a song's beginning is from a guide note, to draw (s).
-const LANE_BEFORE: f64 = 3.0;
-const LANE_AFTER: f64 = 4.0;
 
 impl Ui {
     /// Makes the Sing page (once, at the start) and the bar's Sing button.
@@ -367,7 +333,7 @@ impl Ui {
             return;
         };
         self.stack.set_visible_child_name("sing");
-        if NOW.with(|n| n.borrow().as_ref().is_some_and(|s| s.song.key() == t.key())) {
+        if NOW.with(|n| n.borrow().as_ref().is_some_and(|s| s.session.song.key() == t.key())) {
             return;
         }
         self.stop_session();
@@ -421,24 +387,8 @@ impl Ui {
         v.states.set_visible_child_name("singing");
         v.bar.set_visible(true);
         NOW.with(|n| {
-            *n.borrow_mut() = Some(Session {
-                song: t.clone(),
-                mic: None,
-                events: None,
-                data: None,
-                lines: Vec::new(), // (sing_frame takes them, and again when they come later)
-                scorer: None,
-                sung: VecDeque::new(),
-                semis: 0,
-                all_notes: false,
-                sang: false,
-                recording: None,
-                howl: HowlState::Quiet,
-                lost: false,
-                far: false,
-                last_at: 0.0,
-                shot_at: None,
-            })
+            // (sing_frame takes the lyrics, and again when they come later)
+            *n.borrow_mut() = Some(Sung { session: Session::new(t.clone()), lines: Vec::new(), shot_at: None })
         });
         // the guide voice starts off (the singer's part is yours); the next songs keep it where it's put
         if BEFORE.with_borrow(|b| b.vocals.is_none()) {
@@ -448,9 +398,8 @@ impl Ui {
         }
         self.part_gains.borrow_mut().insert("vocals".into(), v.guide.value() / 100.0);
         self.apply_mix();
-        transpose::set_transpose(0);
         v.semis_label.set_label("Transpose 0");
-        v.key_label.set_label("Key: finding…");
+        self.show_key();
         // the key and the guide melody (a few seconds the first time), then the mic
         let music = split::ready_part(t, "music").or_else(|| t.file.as_ref().map(std::path::PathBuf::from)).or_else(|| split::ready_part(t, "other"));
         let (key, vocals) = (t.key(), vocals);
@@ -463,7 +412,7 @@ impl Ui {
             },
             move |found: Result<SongForSing, String>| {
                 let Some(me) = me.upgrade() else { return };
-                let here = NOW.with(|n| n.borrow().as_ref().is_some_and(|s| s.song.key() == song_key));
+                let here = NOW.with(|n| n.borrow().as_ref().is_some_and(|s| s.session.song.key() == song_key));
                 if !here {
                     return;
                 }
@@ -471,12 +420,14 @@ impl Ui {
                     Ok(data) => {
                         NOW.with(|n| {
                             if let Some(s) = n.borrow_mut().as_mut() {
-                                s.scorer = Some(Scorer::new(data.guide.clone()));
-                                s.data = Some(data);
+                                s.session.ready(data);
                             }
                         });
                     }
-                    Err(e) => crate::log::note(&format!("sing: no key or guide: {e}")),
+                    Err(e) => {
+                        crate::log::note(&format!("sing: no key or guide: {e}"));
+                        me.key_chosen(None); // sung with all notes
+                    }
                 }
                 me.show_key();
                 me.start_mic();
@@ -487,66 +438,20 @@ impl Ui {
     /// The mic, as Microphone settings say (started off the window's thread: drivers take their time);
     /// its news comes to sing_frame. The song goes over to the same output.
     fn start_mic(self: &Rc<Self>) {
-        let Some(key) = NOW.with_borrow_mut(|n| {
-            let s = n.as_mut()?;
-            s.mic = None; // the one before stops first: an interface's driver takes one at a time
-            s.events = None;
-            s.lost = false;
-            s.far = false;
-            s.howl = HowlState::Quiet;
-            Some(s.song.key())
-        }) else {
-            return;
-        };
         let mut s = self.settings.borrow().mic.clone();
         s.voice = self.voice_now();
-        let (tx, rx) = channel();
-        let tx = Mutex::new(tx);
-        let events: mic::Events = Arc::new(move |e| {
-            let _ = tx.lock().unwrap().send(e);
-        });
-        let tap: mic::Tap = Box::new(|x: &[f32]| {
-            let peak = x.iter().fold(0f32, |a, v| a.max(v.abs()));
-            LEVEL.store(peak.min(1.0).to_bits(), AtOrd::Relaxed);
-        });
-        let start = STARTS.get() + 1;
-        STARTS.set(start);
+        let Some(n) = NOW.with_borrow_mut(|n| n.as_mut().map(|x| x.session.starting())) else { return };
         let me = Rc::downgrade(self);
         bg(
-            move || {
-                let out = mic::pick_output(&mic::outputs(), s.output.as_deref()).map(|d| d.id.clone());
-                (out, Mic::start(s, events, Some(tap)))
-            },
-            move |(out, started)| {
+            move || session::start_mic(s),
+            move |started| {
                 let Some(me) = me.upgrade() else { return };
-                // Sing closed, another song, or a newer start meanwhile: this one stops again (dropped)
-                if STARTS.get() != start || !NOW.with_borrow(|n| n.as_ref().is_some_and(|s| s.song.key() == key)) {
-                    return;
-                }
-                me.song_to_output(out);
-                match started {
-                    Ok(m) => {
-                        // what was changed while it started
-                        m.set_voice(me.voice_now());
-                        m.set_hear_myself(me.settings.borrow().mic.hear_myself);
-                        NOW.with_borrow_mut(|n| {
-                            if let Some(s) = n.as_mut() {
-                                s.mic = Some(m);
-                                s.events = Some(rx);
-                            }
-                        });
-                        if let Some(v) = view() {
-                            v.banner.set_title(""); // (a "no mic" from before is over)
-                        }
-                    }
-                    Err(e) => {
-                        crate::log::note(&format!("sing: the mic didn't start: {e}"));
-                        if let Some(v) = view() {
-                            v.banner.set_button_label(None);
-                            v.banner.set_title(NO_MIC);
-                            v.banner.set_revealed(true);
-                        }
-                    }
+                let out = started.output.clone();
+                let mut mic = me.settings.borrow().mic.clone();
+                mic.voice = me.voice_now();
+                // (Sing closed, another song, or a newer start meanwhile: this one stops again)
+                if NOW.with_borrow_mut(|x| x.as_mut().is_some_and(|x| x.session.started(n, started, &mic))) {
+                    me.song_to_output(out);
                 }
             },
         );
@@ -569,20 +474,23 @@ impl Ui {
 
     /// Microphone settings changed while singing: `device`: the input, channel or output (the mic starts again).
     pub(super) fn sing_mic_changed(self: &Rc<Self>, device: bool) {
-        if !NOW.with_borrow(|n| n.as_ref().is_some_and(|s| s.data.is_some() || s.mic.is_some())) {
+        if !NOW.with_borrow(|n| n.as_ref().is_some_and(|s| s.session.data.is_some() || s.session.has_mic())) {
             return;
         }
         if device {
             self.start_mic();
-            return;
+        } else {
+            self.tell_the_mic();
         }
-        let hear = self.settings.borrow().mic.hear_myself;
+    }
+
+    /// The running mic takes the settings as they are now.
+    fn tell_the_mic(&self) {
+        let mut s = self.settings.borrow().mic.clone();
+        s.voice = self.voice_now();
         NOW.with_borrow_mut(|n| {
-            if let Some(s) = n.as_mut() {
-                if let Some(m) = &s.mic {
-                    m.set_hear_myself(hear);
-                }
-                s.far = hear && mic::measured_delay_ms().is_some_and(|ms| ms > 20.0);
+            if let Some(x) = n.as_mut() {
+                x.session.changed(&s);
             }
         });
     }
@@ -608,63 +516,30 @@ impl Ui {
             s.reverb = (v.reverb.value() / 100.0) as f32;
             s.gain_db = v.level.value() as f32;
         }
-        s.scale = NOW.with(|n| {
-            let n = n.borrow();
-            let Some(ss) = n.as_ref() else { return Scale::Chromatic };
-            match (&ss.data, ss.all_notes) {
-                (Some(d), false) => Scale::Key(d.key.transposed(ss.semis)),
-                _ => Scale::Chromatic,
-            }
-        });
+        s.scale = NOW.with_borrow(|n| n.as_ref().map(|x| x.session.scale()).unwrap_or(Scale::Chromatic));
         s
     }
 
     /// A voice control moved: the mic takes it now, Settings keep it.
     fn sing_voice_changed(&self) {
+        self.tell_the_mic();
         let v = self.voice_now();
-        NOW.with(|n| {
-            if let Some(m) = n.borrow().as_ref().and_then(|s| s.mic.as_ref()) {
-                m.set_voice(v);
-            }
-        });
         let mut s = self.settings.borrow_mut();
         s.mic.voice = radiance_core::karaoke::voice::VoiceSettings { scale: Scale::Chromatic, ..v };
         settings::save(&s);
     }
 
     fn show_key(&self) {
-        let Some(v) = view() else { return };
-        let text = NOW.with(|n| {
-            let n = n.borrow();
-            let ss = n.as_ref()?;
-            Some(match (&ss.data, ss.all_notes) {
-                (_, true) => "Key: All Notes".to_string(),
-                (Some(d), _) => format!("Key: {}", d.key.transposed(ss.semis)),
-                (None, _) => "Key: All Notes".to_string(),
-            })
-        });
-        v.key_label.set_label(&text.unwrap_or_else(|| "Key".into()));
+        if let Some(v) = view() {
+            v.key_label.set_label(&NOW.with_borrow(|n| n.as_ref().map(|x| x.session.key_text())).unwrap_or_else(|| "Key".into()));
+        }
     }
 
     /// The key picker: the singer's own key for this song (kept), or all notes.
     fn key_chosen(&self, key: Option<Key>) {
-        NOW.with(|n| {
-            if let Some(ss) = n.borrow_mut().as_mut() {
-                match key {
-                    Some(k) => {
-                        // what's picked is heard as sung: the song's own key is that, transposed back
-                        let own = k.transposed(-ss.semis);
-                        crate::db::set_sing_key(&ss.song.key(), own.root, own.minor, true);
-                        if let Some(d) = ss.data.as_mut() {
-                            d.key = own;
-                            d.fixed = true;
-                        } else {
-                            ss.data = Some(SongForSing { key: own, fixed: true, guide: Vec::new() });
-                        }
-                        ss.all_notes = false;
-                    }
-                    None => ss.all_notes = true,
-                }
+        NOW.with_borrow_mut(|n| {
+            if let Some(x) = n.as_mut() {
+                x.session.pick_key(key);
             }
         });
         if let Some(v) = view() {
@@ -676,14 +551,13 @@ impl Ui {
 
     /// Transpose by a semitone (−6…+6): the song, the key, the guide line.
     fn transpose_by(&self, d: i8) {
-        let semis = NOW.with(|n| {
-            let mut n = n.borrow_mut();
-            let ss = n.as_mut()?;
-            ss.semis = (ss.semis + d).clamp(-6, 6);
-            Some(ss.semis)
-        });
-        let Some(semis) = semis else { return };
-        transpose::set_transpose(semis);
+        let Some(semis) = NOW.with_borrow_mut(|n| {
+            let x = n.as_mut()?;
+            x.session.transpose_by(d);
+            Some(x.session.semis)
+        }) else {
+            return;
+        };
         if let Some(v) = view() {
             v.semis_label.set_label(&format!("Transpose {}{semis}", if semis > 0 { "+" } else { "" }));
         }
@@ -692,43 +566,33 @@ impl Ui {
     }
 
     fn record_toggled(&self, on: bool) {
-        let song = NOW.with(|n| n.borrow().as_ref().map(|s| s.song.clone()));
-        let Some(song) = song else {
-            if let (true, Some(v)) = (on, view()) {
-                v.record.set_active(false); // nothing is being sung
-            }
-            return;
-        };
-        if on {
-            match record::start_recording(&song) {
-                Ok(p) => NOW.with(|n| {
-                    if let Some(s) = n.borrow_mut().as_mut() {
-                        s.recording = Some(p);
-                    }
-                }),
-                Err(e) => {
-                    self.toast(&format!("Recording couldn't start: {e}"));
-                    if let Some(v) = view() {
-                        v.record.set_active(false);
-                    }
+        // (nothing is being sung: the button goes back up)
+        let done = NOW.with_borrow_mut(|n| n.as_mut().map(|x| if on { x.session.record().map(|()| None) } else { Ok(x.session.stop_recording()) }));
+        match done {
+            Some(Ok(kept)) => self.recording_kept(kept),
+            Some(Err(e)) => {
+                self.toast(&format!("Recording couldn't start: {e}"));
+                if let Some(v) = view() {
+                    v.record.set_active(false);
                 }
             }
-        } else {
-            let (key, score) = NOW.with(|n| n.borrow_mut().as_mut().map(|s| { s.recording = None; (s.song.key(), s.scorer.as_ref().map(|x| x.total()).unwrap_or(0)) })).unwrap_or_default();
-            self.finish_recording(key, score);
+            None => {
+                if let (true, Some(v)) = (on, view()) {
+                    v.record.set_active(false);
+                }
+            }
         }
     }
 
-    /// The recording kept, with the song's score so far.
-    fn finish_recording(&self, key: String, score: u8) {
-        let Some(path) = record::stop_recording() else { return };
-        crate::db::add_sing_recording(&crate::db::SingRecording { file: path.display().to_string(), key, at: glib::DateTime::now_utc().map(|d| d.to_unix()).unwrap_or(0), score });
-        self.toast(&format!("Recording kept: {}", path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()));
+    fn recording_kept(&self, file: Option<std::path::PathBuf>) {
+        if let Some(name) = file.as_ref().and_then(|p| p.file_name()) {
+            self.toast(&format!("Recording kept: {}", name.to_string_lossy()));
+        }
     }
 
     /// Splits the song for Sing (the fast split), then Sing starts by itself.
     fn split_for_sing(self: &Rc<Self>) {
-        let Some(t) = NOW.with(|n| n.borrow().as_ref().map(|s| s.song.clone())).or_else(|| self.current.borrow().clone()) else { return };
+        let Some(t) = NOW.with_borrow(|n| n.as_ref().map(|x| x.session.song.clone())).or_else(|| self.current.borrow().clone()) else { return };
         let Some(v) = view() else { return };
         if !self.can_split_two() {
             v.split_note.set_label(CANT_SPLIT);
@@ -777,29 +641,21 @@ impl Ui {
     /// Ends this song's singing (the song changed or ended, or Sing closed): the mic and a recording stop;
     /// a song sung to its end gets its score card.
     fn stop_session(self: &Rc<Self>) {
-        let Some(mut s) = NOW.with(|n| n.borrow_mut().take()) else { return };
-        let total = s.scorer.as_ref().map(|x| x.total()).unwrap_or(0);
-        if s.recording.take().is_some() {
-            self.finish_recording(s.song.key(), total);
-            if let Some(v) = view() {
-                v.record.set_active(false); // (its handler finds no session: nothing more)
-            }
-        }
-        s.mic.take(); // the mic stops
-        LEVEL.store(0, AtOrd::Relaxed);
-        transpose::set_transpose(0);
+        let Some(Sung { session: mut s, shot_at, .. }) = NOW.with(|n| n.borrow_mut().take()) else { return };
+        let total = s.score();
+        self.recording_kept(s.stop_recording());
         if let Some(v) = view() {
+            v.record.set_active(false); // (its handler finds no session: nothing more)
             v.banner.set_revealed(false);
         }
-        if s.sang && s.shot_at.is_none() && s.data.as_ref().is_some_and(|d| sung_through(&d.guide, s.last_at)) {
+        if s.sang && shot_at.is_none() && s.sung_through() {
             self.score_card(&s.song, total);
         }
     }
 
     /// The song's score, and its best.
     fn score_card(&self, song: &Track, total: u8) {
-        let new_best = crate::db::sing_scored(&song.key(), total);
-        let best = crate::db::sing_best(&song.key()).unwrap_or(total);
+        let (_, best, new_best) = session::scored(&song.key(), total);
         let body = if new_best { "Your best for this song!".to_string() } else { format!("Your best for this song: {best}") };
         let card = adw::AlertDialog::new(Some(&format!("You sang “{}”", song.title)), Some(&body));
         card.set_extra_child(Some(&gtk::Label::builder().label(total.to_string()).css_classes(["sing-score"]).build()));
@@ -822,7 +678,7 @@ impl Ui {
         let Some(at) = at else {
             // the last song is over (nothing plays any more): its score
             let over = !self.player.borrow().as_ref().is_some_and(|p| p.playing());
-            if over && NOW.with_borrow(|n| n.as_ref().is_some_and(|s| s.last_at > 0.0)) {
+            if over && NOW.with_borrow(|n| n.as_ref().is_some_and(|s| s.session.last_at > 0.0)) {
                 self.stop_session();
             }
             return;
@@ -838,7 +694,7 @@ impl Ui {
             return;
         }
         // the song moved on to another, or started over (repeat): its score, then Sing for the one playing
-        let changed = NOW.with(|n| n.borrow().as_ref().is_some_and(|s| s.shot_at.is_none() && (self.current.borrow().as_ref().is_some_and(|c| c.key() != s.song.key()) || (at < 5.0 && s.data.as_ref().is_some_and(|d| sung_through(&d.guide, s.last_at))))));
+        let changed = NOW.with(|n| n.borrow().as_ref().is_some_and(|s| s.shot_at.is_none() && (self.current.borrow().as_ref().is_some_and(|c| c.key() != s.session.song.key()) || s.session.started_over(at))));
         if changed {
             self.stop_session();
             if let Some(t) = self.current.borrow().clone() {
@@ -846,37 +702,16 @@ impl Ui {
             }
             return;
         }
-        let delay = (mic::measured_delay_ms().unwrap_or(0.0) as f64 + self.settings.borrow().mic.nudge_ms as f64) / 1000.0;
-        let hear = self.settings.borrow().mic.hear_myself;
+        let mic = self.settings.borrow().mic.clone();
         NOW.with(|n| {
             let mut n = n.borrow_mut();
             let Some(s) = n.as_mut() else { return };
-            s.last_at = at;
+            s.session.tick(at, &mic);
             // the lyrics can come after Sing opens
             let theirs = self.lyric_lines.borrow();
             let same = s.lines.len() == theirs.len() && s.lines.first().map(|l| &l.line.text) == theirs.first().map(|l| &l.line.text);
             if s.shot_at.is_none() && !same {
                 s.lines = theirs.iter().map(|l| SungLine { line: l.line.clone(), head: l.head.clone(), spans: l.spans.clone() }).collect();
-            }
-            let news: Vec<SingEvent> = s.events.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
-            for e in news {
-                match e {
-                    SingEvent::Pitch(m) => {
-                        let t = at - delay;
-                        s.sung.push_back((t, m));
-                        s.sang |= m.is_some();
-                        if let Some(sc) = s.scorer.as_mut() {
-                            sc.feed(t, m.map(|m| m - s.semis as f32));
-                        }
-                    }
-                    SingEvent::Howl(h) => s.howl = h,
-                    SingEvent::MicLost => s.lost = true,
-                    SingEvent::MicBack => s.lost = false,
-                    SingEvent::Delay(ms) => s.far = hear && ms > 20.0,
-                }
-            }
-            while s.sung.front().is_some_and(|(t, _)| *t < at - LANE_BEFORE - 1.0 || *t > at + 1.0) {
-                s.sung.pop_front();
             }
             // the lyrics: the line sung now (its sung words lit) and the next
             let lit = radiance_core::sing::sung(&s.lines, at);
@@ -892,24 +727,14 @@ impl Ui {
                     v.next.set_label(s.lines.iter().find(|l| l.line.start > at).map(|l| l.line.text.as_str()).unwrap_or(""));
                 }
             }
-            // the banner: feedback first, then a lost mic, then a late output
-            let say = match (s.howl, s.lost, s.far) {
-                (HowlState::Notching { .. } | HowlState::Ducking, _, _) => Some(HOWL),
-                (_, true, _) => Some(MIC_LOST),
-                (_, _, true) => Some(FAR),
-                _ => None,
-            };
-            match say {
-                Some(t) => {
-                    v.banner.set_button_label((t == FAR).then_some(USE_MONITOR));
-                    v.banner.set_title(t);
-                    v.banner.set_revealed(true);
-                }
-                None if v.banner.title() != NO_MIC => v.banner.set_revealed(false),
-                None => {}
+            let say = s.session.say();
+            if let Some(say) = say {
+                v.banner.set_button_label((say == Say::Late).then_some(USE_MONITOR));
+                v.banner.set_title(say.text());
             }
+            v.banner.set_revealed(say.is_some());
         });
-        let level = f32::from_bits(LEVEL.load(AtOrd::Relaxed));
+        let level = session::level();
         v.meter.set_value(v.meter.value() * 0.7 + level as f64 * 0.3);
         v.lane.queue_draw();
         // the song ended (the player stops at its end, or the next song comes: see above)
@@ -937,9 +762,10 @@ impl Ui {
             _ => {}
         }
         let state = NOW.with_borrow(|n| {
-            n.as_ref().map(|s| {
+            n.as_ref().map(|x| {
+                let s = &x.session;
                 let sung = s.sung.iter().filter(|(_, m)| m.is_some()).count();
-                format!("mic {}, key {:?}, {} guide notes, {} of {} pitches sung, score {:?}, {} semitones, howl {:?}, lost {}, late {}, {} lines", s.mic.is_some(), s.data.as_ref().map(|d| d.key.to_string()), s.data.as_ref().map(|d| d.guide.len()).unwrap_or(0), sung, s.sung.len(), s.scorer.as_ref().map(|x| x.total()), s.semis, s.howl, s.lost, s.far, s.lines.len())
+                format!("mic {}, {}, {} guide notes, {} of {} pitches sung, score {}, {} semitones, says {:?}, {} lines", s.has_mic(), s.key_text(), s.data.as_ref().map(|d| d.guide.len()).unwrap_or(0), sung, s.sung.len(), s.score(), s.semis, s.say(), x.lines.len())
             })
         });
         crate::log::note(&format!("sing: {what}: {}; vocals slider {:?}, at {:?}", state.unwrap_or_else(|| "not singing".into()), self.part_gains.borrow().get("vocals"), self.player.borrow().as_ref().and_then(|p| p.position())));
@@ -965,39 +791,22 @@ impl Ui {
         let lines = radiance_core::sing::prepare(vec![line(10.0, 13.5, "Sa ilalim ng mga bituin"), line(13.6, 17.0, "Ikaw ang aking hiling"), line(17.2, 20.5, "Kahit malayo ka man")]);
         let guide = vec![GuideNote { start: 10.0, end: 10.9, midi: 64.0 }, GuideNote { start: 11.0, end: 11.8, midi: 67.0 }, GuideNote { start: 11.9, end: 13.3, midi: 69.0 }, GuideNote { start: 13.6, end: 14.6, midi: 67.0 }, GuideNote { start: 14.7, end: 16.8, midi: 64.0 }];
         let at = 12.2;
-        let mut sung = VecDeque::new();
+        let mut session = Session::new(t.clone());
+        session.ready(SongForSing { key: Key { root: 9, minor: true }, fixed: false, guide: guide.clone() });
+        session.last_at = at;
         let mut x = 9.5;
         while x <= at {
-            let g = guide.iter().find(|n| x >= n.start && x < n.end).map(|n| n.midi + 0.25 * (x as f32 * 11.0).sin());
-            sung.push_back((x, g));
+            let m = guide.iter().find(|n| x >= n.start && x < n.end).map(|n| n.midi + 0.25 * (x as f32 * 11.0).sin());
+            session.heard(SingEvent::Pitch(m), x, true);
             x += 0.02;
         }
-        let mut scorer = Scorer::new(guide.clone());
-        for (t, m) in &sung {
-            scorer.feed(*t, *m);
+        match state {
+            "howl" => session.heard(SingEvent::Howl(HowlState::Notching { hz: 1000.0 }), at, true),
+            "lost" => session.heard(SingEvent::MicLost, at, true),
+            _ => {}
         }
-        let key = Key { root: 9, minor: true };
-        NOW.with(|n| {
-            *n.borrow_mut() = Some(Session {
-                song: t.clone(),
-                mic: None,
-                events: None,
-                data: Some(SongForSing { key, fixed: false, guide }),
-                lines,
-                scorer: Some(scorer),
-                sung,
-                semis: 0,
-                all_notes: false,
-                sang: true,
-                recording: None,
-                howl: if state == "howl" { HowlState::Notching { hz: 1000.0 } } else { HowlState::Quiet },
-                lost: state == "lost",
-                far: false,
-                last_at: at,
-                shot_at: Some(at),
-            })
-        });
-        LEVEL.store(0.55f32.to_bits(), AtOrd::Relaxed);
+        NOW.with(|n| *n.borrow_mut() = Some(Sung { session, lines, shot_at: Some(at) }));
+        session::hold_level(0.55);
         v.meter.set_value(0.55);
         self.show_key();
         // (popovers are windows of their own: caught with the whole screen)
@@ -1030,60 +839,41 @@ fn fit(v: &View, window_height: i32) {
     }
 }
 
-/// `m` in the octave nearest `near` (an octave apart is the same note to a singer).
-fn folded(m: f32, near: f32) -> f32 {
-    m + 12.0 * ((near - m) / 12.0).round()
-}
-
-/// The song was sung to its end: `at` is past (or within 2 s of) its last sung note.
-fn sung_through(guide: &[GuideNote], at: f64) -> bool {
-    guide.last().is_some_and(|n| at >= n.end - 2.0)
-}
-
 /// The pitch lane: the guide's notes as rounded bars, your voice as a line, the moment now as a soft line.
 /// With reduced motion the lane turns a page every few seconds instead of sliding.
 fn draw_lane(area: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: i32, h: i32) {
     let (w, h) = (w as f64, h as f64);
     NOW.with(|n| {
         let n = n.borrow();
-        let Some(s) = n.as_ref() else { return };
+        let Some(Sung { session: s, .. }) = n.as_ref() else { return };
         let calm = !area.settings().is_gtk_enable_animations();
         let span = LANE_BEFORE + LANE_AFTER;
         let from = if calm { (s.last_at / span).floor() * span } else { s.last_at - LANE_BEFORE };
         let x_of = |t: f64| (t - from) / span * w;
-        let shift = s.semis as f32;
-        let guide: Vec<GuideNote> = s.data.as_ref().map(|d| d.guide.iter().filter(|g| g.end > from && g.start < from + span).copied().collect()).unwrap_or_default();
-        // the notes shown: the guide's, at least an octave
-        let (mut lo, mut hi) = guide.iter().fold((f32::MAX, f32::MIN), |(lo, hi), g| (lo.min(g.midi + shift), hi.max(g.midi + shift)));
-        if lo > hi {
-            (lo, hi) = (55.0, 72.0);
-        }
-        let mid = (lo + hi) / 2.0;
-        let range = (hi - lo).max(12.0) + 4.0;
-        let (lo, hi) = (mid - range / 2.0, mid + range / 2.0);
+        let guide = s.lane(from, from + span);
+        let (lo, hi) = session::lane_range(&guide);
         let y_of = |m: f32| h - ((m - lo) / (hi - lo)) as f64 * h;
         let fg = area.color();
         // the guide's notes
         for g in &guide {
             let (x0, x1) = (x_of(g.start).max(0.0), x_of(g.end).min(w));
-            let y = y_of(g.midi + shift);
+            let y = y_of(g.midi);
             rounded(cr, x0, y - 6.0, (x1 - x0).max(4.0), 12.0, 6.0);
             cr.set_source_rgba(fg.red() as f64, fg.green() as f64, fg.blue() as f64, 0.22);
             let _ = cr.fill();
         }
-        // your voice: folded to the octave of the guide note it's under (an octave apart is right too)
+        // your voice
         cr.set_source_rgba(0.965, 0.769, 0.325, 0.95);
         cr.set_line_width(4.0);
         cr.set_line_cap(gtk::cairo::LineCap::Round);
         cr.set_line_join(gtk::cairo::LineJoin::Round);
         let mut drawing = false;
-        for (t, m) in &s.sung {
-            let (Some(m), true) = (m, *t >= from && *t <= from + span) else {
+        for (t, m) in s.line(from, from + span) {
+            let Some(m) = m else {
                 drawing = false;
                 continue;
             };
-            let near = guide.iter().find(|g| *t >= g.start && *t < g.end).map(|g| g.midi + shift).unwrap_or(mid);
-            let (x, y) = (x_of(*t), y_of(folded(*m, near)));
+            let (x, y) = (x_of(t), y_of(m));
             if drawing {
                 cr.line_to(x, y);
             } else {
@@ -1111,24 +901,4 @@ fn rounded(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.arc(x + r, y + h - r, r, pi / 2.0, pi);
     cr.arc(x + r, y + r, r, pi, 3.0 * pi / 2.0);
     cr.close_path();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_octave_apart_is_drawn_on_the_same_note() {
-        assert_eq!(folded(48.0, 60.0), 60.0);
-        assert_eq!(folded(73.0, 60.0), 61.0);
-        assert_eq!(folded(59.5, 60.0), 59.5);
-    }
-
-    #[test]
-    fn a_score_is_for_a_song_sung_to_its_end() {
-        let guide = [GuideNote { start: 10.0, end: 12.0, midi: 60.0 }, GuideNote { start: 100.0, end: 104.0, midi: 62.0 }];
-        assert!(!sung_through(&guide, 50.0));
-        assert!(sung_through(&guide, 103.0));
-        assert!(!sung_through(&[], 103.0));
-    }
 }
