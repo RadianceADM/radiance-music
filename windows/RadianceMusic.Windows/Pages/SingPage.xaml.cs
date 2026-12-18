@@ -38,6 +38,8 @@ public sealed partial class SingPage : Page
     private readonly ProgressBar meter = new() { Minimum = 0, Maximum = 1, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock score = new() { VerticalAlignment = VerticalAlignment.Center, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] };
     private readonly WrapRow bar = new();
+    private readonly Grid top;
+    private readonly Button done, mic;
     private readonly TextBlock keyText = new(), transposeText = new() { VerticalAlignment = VerticalAlignment.Center, MinWidth = 88, TextAlignment = TextAlignment.Center };
     private readonly List<Button> keys = new();
     private readonly Flyout keyFlyout = new(), tuneFlyout = new();
@@ -73,12 +75,13 @@ public sealed partial class SingPage : Page
         voiceLater = Every(60, false, SendVoice);
 
         // the top: done, the song, the score so far, the microphone
-        var top = new Grid { ColumnSpacing = 12 };
+        top = new Grid { ColumnSpacing = 12 };
         foreach (var w in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) top.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
-        var done = PageKit.IconButton("\uE72B", "Done Singing", () => App.Window?.Show("playing"));
+        done = PageKit.IconButton("\uE72B", "Done Singing", () => App.Window?.Show("playing"));
         ToolTipService.SetToolTip(done, "Stop singing: back to Now Playing");
-        var mic = PageKit.IconButton("\uE720", "Microphone…", () => _ = Dialogs.MicrophoneDialog.Show(hub!, XamlRoot));
+        mic = PageKit.IconButton("\uE720", "Microphone…", () => _ = Dialogs.MicrophoneDialog.Show(hub!, XamlRoot));
         ToolTipService.SetToolTip(mic, "Microphone settings: input, output, delay");
+        AutomationProperties.SetName(mic, "Microphone settings");
         ToolTipService.SetToolTip(score, "Your score so far");
         foreach (var (e, i) in new FrameworkElement[] { done, title, score, mic }.Select((e, i) => (e, i)))
         {
@@ -390,6 +393,11 @@ public sealed partial class SingPage : Page
         now.FontSize = big;
         next.FontSize = small;
         laneBox.Height = tall;
+        // a phone-narrow window: the sidebar's button is in the corner, and the song's name needs the room
+        var narrow = width < 640;
+        top.Margin = new Thickness(narrow ? 24 : 0, 0, 0, 0);
+        PageKit.SetText(done, narrow ? "Done" : "Done Singing");
+        ((StackPanel)mic.Content).Children[1].Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
     }
 
     // ---- as it plays
