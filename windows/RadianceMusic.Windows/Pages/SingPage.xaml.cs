@@ -33,7 +33,7 @@ public sealed partial class SingPage : Page
     private readonly Canvas lane = new();
     private readonly Border laneBox;
     private readonly List<Rectangle> bars = new();
-    private readonly Path voice = new() { StrokeThickness = 4, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, Stroke = Brush("AccentFillColorDefaultBrush") };
+    private readonly Microsoft.UI.Xaml.Shapes.Path voice = new() { StrokeThickness = 4, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, Stroke = Brush("AccentFillColorDefaultBrush") };
     private readonly Rectangle moment = new() { Width = 2, RadiusX = 1, RadiusY = 1, Fill = Brush("TextFillColorTertiaryBrush") };
     private readonly ProgressBar meter = new() { Minimum = 0, Maximum = 1, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock score = new() { VerticalAlignment = VerticalAlignment.Center, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] };
