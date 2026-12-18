@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 /// Sing's settings (Settings › Microphone, and the Sing bar's own).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MicSettings {
-    /// The input device's id (`AudioDevice::id`); None: the system's own. (`test:<hz>[:<buffers>]`: a live
+    /// The input device's id (`AudioDevice::id`); None: the AIR when it's there, else the system's own. (`test:<hz>[:<buffers>]`: a live
     /// test tone standing in for a mic, for tests.)
     pub input: Option<String>,
     /// Which of the input's channels the mic is on (0: the first).
@@ -155,6 +155,35 @@ pub fn pick_output<'a>(outputs: &'a [AudioDevice], chosen: Option<&str>) -> Opti
     outputs.iter().filter(|d| is_air(d)).max_by_key(|d| d.asio)
 }
 
+/// Is it the same interface under its two drivers' names ("M-Audio AIR 192 6 ASIO" is
+/// "Speakers (M-Audio AIR 192 6)" to Windows)?
+pub fn same_hardware(a: &str, b: &str) -> bool {
+    let core = |n: &str| {
+        let n = n.trim().to_lowercase();
+        n.trim_end_matches(" driver").trim_end_matches("asio").trim().to_string()
+    };
+    let (a, b) = (core(a), core(b));
+    !a.is_empty() && !b.is_empty() && (a.contains(&b) || b.contains(&a))
+}
+
+/// The input Sing uses: the one chosen if it's there, else the AIR (its ASIO driver first), else the system's.
+pub fn pick_input<'a>(inputs: &'a [AudioDevice], chosen: Option<&str>) -> Option<&'a AudioDevice> {
+    if let Some(d) = chosen.and_then(|c| inputs.iter().find(|d| d.id == c)) {
+        return Some(d);
+    }
+    // PulseAudio lists what each output plays as an input too: not a mic
+    inputs.iter().filter(|d| is_air(d) && !d.name.starts_with("Monitor of ")).max_by_key(|d| d.asio)
+}
+
+/// The devices to pick from, with the one chosen in it even while it's unplugged (it stays chosen).
+pub fn with_chosen(mut found: Vec<AudioDevice>, chosen: Option<&str>) -> Vec<AudioDevice> {
+    if let Some(id) = chosen.filter(|c| !found.iter().any(|d| d.id == *c)) {
+        let (api, name) = id.split_once(':').unwrap_or(("", id));
+        found.push(AudioDevice { id: id.into(), name: format!("{name} (not connected)"), asio: api == "asio", channels: 32 });
+    }
+    found
+}
+
 /// How the voice goes: ASIO in and out when the input and output are the same ASIO device, else shared
 /// (WASAPI low-latency / PulseAudio / PipeWire).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -204,7 +233,7 @@ impl Mic {
         let voice = Arc::new(Mutex::new(s.voice));
         let hear = Arc::new(AtomicBool::new(s.hear_myself));
         let shared = Arc::new(Shared { settings: s, events, tap: Mutex::new(tap), voice: voice.clone(), hear: hear.clone() });
-        let first = build(&shared)?;
+        let first = build(&shared, false)?;
         let st = stop.clone();
         let thread = std::thread::Builder::new().name("radiance-mic".into()).spawn(move || watch(shared, first, st)).map_err(|e| e.to_string())?;
         Ok(Mic { stop, voice, hear, thread: Some(thread) })
@@ -237,7 +266,7 @@ fn set_if<V: Into<gst::glib::Value>>(e: &gst::Element, name: &str, v: V) {
 }
 
 /// The mic's source: the device chosen, the system's own, or a test tone.
-fn source(s: &MicSettings, found: &[(AudioDevice, gst::Device)]) -> Result<gst::Element, String> {
+fn source(s: &MicSettings, input: Option<&(AudioDevice, gst::Device)>) -> Result<gst::Element, String> {
     if let Some(test) = s.input.as_deref().and_then(|i| i.strip_prefix("test:")) {
         let mut it = test.split(':');
         let hz: f64 = it.next().and_then(|h| h.parse().ok()).unwrap_or(220.0);
@@ -248,7 +277,7 @@ fn source(s: &MicSettings, found: &[(AudioDevice, gst::Device)]) -> Result<gst::
         }
         return Ok(e);
     }
-    let e = match s.input.as_deref().and_then(|id| found.iter().find(|(d, _)| d.id == id)) {
+    let e = match input {
         Some((_, dev)) => dev.create_element(Some("mic")).map_err(|e| e.to_string())?,
         None => gst::ElementFactory::make(if cfg!(windows) { "wasapisrc" } else { "pulsesrc" }).build().map_err(|e| e.to_string())?,
     };
@@ -257,6 +286,10 @@ fn source(s: &MicSettings, found: &[(AudioDevice, gst::Device)]) -> Result<gst::
     set_if(&e, "latency-time", BLOCK_US);
     set_if(&e, "buffer-time", 4 * BLOCK_US);
     set_if(&e, "buffer-size", 128u32);
+    // ASIO: only the mic's own channel (the AIR has six: no mixing down, nothing from the other inputs)
+    if let Some((d, _)) = input.filter(|(d, _)| d.asio) {
+        set_if(&e, "input-channels", s.channel.min(d.channels.saturating_sub(1)).to_string());
+    }
     Ok(e)
 }
 
@@ -272,6 +305,10 @@ fn sink(out: Option<&gst::Device>) -> Result<gst::Element, String> {
     set_if(&e, "latency-time", BLOCK_US);
     set_if(&e, "buffer-time", 4 * BLOCK_US);
     set_if(&e, "buffer-size", 128u32);
+    // the 20 ms a sink allows for slow work before it by default would all be heard as delay
+    set_if(&e, "processing-deadline", 2_000_000u64);
+    // ASIO: the interface's main outputs
+    set_if(&e, "output-channels", "0,1");
     if e.find_property("stream-properties").is_some() {
         let props = gst::Structure::builder("props").field("media.role", "production").field("application.name", "Radiance Music").build();
         e.set_property("stream-properties", &props);
@@ -280,43 +317,55 @@ fn sink(out: Option<&gst::Device>) -> Result<gst::Element, String> {
 }
 
 /// The mic's pipeline, playing: src → F32 48 kHz → the voice chain (in place) → the output.
-fn build(shared: &Arc<Shared>) -> Result<gst::Pipeline, String> {
+/// `shared_only`: ASIO started and then failed (busy, gone): its shared driver instead.
+fn build(shared: &Arc<Shared>, shared_only: bool) -> Result<(gst::Pipeline, Route), String> {
     let s = &shared.settings;
     let testing = s.input.as_deref().is_some_and(|i| i.starts_with("test:"));
     let ins = if testing { Vec::new() } else { devices("Audio/Source") };
     let outs = if std::env::var_os("RADIANCE_SILENT").is_some() { Vec::new() } else { devices("Audio/Sink") };
     let out_list: Vec<AudioDevice> = outs.iter().map(|(d, _)| d.clone()).collect();
     let out = pick_output(&out_list, s.output.as_deref()).cloned();
-    let input = s.input.as_deref().and_then(|id| ins.iter().find(|(d, _)| d.id == id)).map(|(d, _)| d.clone());
+    let in_list: Vec<AudioDevice> = ins.iter().map(|(d, _)| d.clone()).collect();
+    let input = pick_input(&in_list, s.input.as_deref()).cloned();
     // ASIO both ways when it's one ASIO device; if it can't start (busy, gone), shared, with its delay said
     let mut tries = vec![route(input.as_ref(), out.as_ref())];
     if tries[0] == Route::Asio {
         tries.push(Route::Shared);
+        if shared_only {
+            tries.remove(0);
+        }
     }
     let mut last = String::new();
     for r in tries {
         let out_dev = match (&out, r) {
             (Some(o), Route::Asio) => outs.iter().find(|(d, _)| d.id == o.id).map(|(_, g)| g.clone()),
             // shared: the same device by its shared driver
-            (Some(o), Route::Shared) => outs.iter().find(|(d, _)| !d.asio && d.name == o.name).or_else(|| outs.iter().find(|(d, _)| d.id == o.id && !d.asio)).map(|(_, g)| g.clone()),
+            (Some(o), Route::Shared) => outs.iter().find(|(d, _)| if o.asio { !d.asio && same_hardware(&d.name, &o.name) } else { d.id == o.id }).map(|(_, g)| g.clone()),
             (None, _) => None,
         };
-        let mut s2 = s.clone();
-        if r == Route::Shared && input.as_ref().is_some_and(|i| i.asio) {
+        let in_dev = input.as_ref().and_then(|i| match r {
             // the same input by its shared driver
-            s2.input = ins.iter().find(|(d, _)| !d.asio && Some(&d.name) == input.as_ref().map(|i| &i.name)).map(|(d, _)| d.id.clone());
-        }
-        match assemble(shared, &s2, &ins, out_dev.as_ref()) {
-            Ok(p) => return Ok(p),
-            Err(e) => last = e,
+            Route::Shared if i.asio => ins.iter().find(|(d, _)| !d.asio && !d.name.starts_with("Monitor of ") && same_hardware(&d.name, &i.name)),
+            _ => ins.iter().find(|(d, _)| d.id == i.id),
+        });
+        let names = format!("{r:?}, in {:?}, out {:?}", in_dev.map(|(d, _)| &d.id), out_dev.as_ref().map(|d| d.display_name()));
+        match assemble(shared, in_dev, out_dev.as_ref()) {
+            Ok(p) => {
+                crate::log::note(&format!("mic: started ({names})"));
+                return Ok((p, r));
+            }
+            Err(e) => {
+                crate::log::note(&format!("mic: didn't start ({names}): {e}"));
+                last = e;
+            }
         }
     }
     Err(last)
 }
 
-fn assemble(shared: &Arc<Shared>, s: &MicSettings, ins: &[(AudioDevice, gst::Device)], out: Option<&gst::Device>) -> Result<gst::Pipeline, String> {
+fn assemble(shared: &Arc<Shared>, input: Option<&(AudioDevice, gst::Device)>, out: Option<&gst::Device>) -> Result<gst::Pipeline, String> {
     let pipeline = gst::Pipeline::with_name("radiance-mic");
-    let src = source(s, ins)?;
+    let src = source(&shared.settings, input)?;
     let make = |f: &str| gst::ElementFactory::make(f).build().map_err(|e| e.to_string());
     let (conv, res, conv2) = (make("audioconvert")?, make("audioresample")?, make("audioconvert")?);
     let caps = gst::ElementFactory::make("capsfilter").property("caps", gst::Caps::builder("audio/x-raw").field("format", "F32LE").field("rate", RATE as i32).field("layout", "interleaved").build()).build().map_err(|e| e.to_string())?;
@@ -412,8 +461,10 @@ fn delay_ms(p: &gst::Pipeline) -> Option<f32> {
 }
 
 /// The mic's thread: its messages; when it's lost, again every second until it's back.
-fn watch(shared: Arc<Shared>, first: gst::Pipeline, stop: Arc<AtomicBool>) {
+fn watch(shared: Arc<Shared>, first: (gst::Pipeline, Route), stop: Arc<AtomicBool>) {
+    let (first, mut route) = first;
     let mut now = Some(first);
+    let mut shared_only = false;
     let mut told_delay = false;
     let mut since = Instant::now();
     let mut retry_at: Option<Instant> = None;
@@ -424,12 +475,18 @@ fn watch(shared: Arc<Shared>, first: gst::Pipeline, stop: Arc<AtomicBool>) {
                 if !told_delay && since.elapsed() > Duration::from_millis(200) {
                     if let Some(ms) = delay_ms(p) {
                         DELAY_MS.store(ms.to_bits(), Ordering::Relaxed);
+                        crate::log::note(&format!("mic: {ms:.1} ms, mic to ear ({route:?})"));
                         (shared.events)(SingEvent::Delay(ms));
                         told_delay = true;
                     }
                 }
                 let msg = bus.timed_pop_filtered(gst::ClockTime::from_mseconds(50), &[gst::MessageType::Eos, gst::MessageType::Error]);
-                if msg.is_some() {
+                if let Some(msg) = msg {
+                    if let gst::MessageView::Error(e) = msg.view() {
+                        crate::log::note(&format!("mic: stopped ({route:?}): {} ({:?})", e.error(), e.debug()));
+                    }
+                    // ASIO that fails as it starts (another program has it) goes on by the shared driver
+                    shared_only = route == Route::Asio && since.elapsed() < Duration::from_secs(3);
                     let _ = p.set_state(gst::State::Null);
                     now = None;
                     retry_at = Some(Instant::now() + Duration::from_secs(1));
@@ -439,9 +496,10 @@ fn watch(shared: Arc<Shared>, first: gst::Pipeline, stop: Arc<AtomicBool>) {
             None => {
                 std::thread::sleep(Duration::from_millis(50));
                 if retry_at.is_some_and(|t| Instant::now() >= t) {
-                    match build(&shared) {
-                        Ok(p) => {
+                    match build(&shared, shared_only) {
+                        Ok((p, r)) => {
                             now = Some(p);
+                            route = r;
                             since = Instant::now();
                             told_delay = false;
                             (shared.events)(SingEvent::MicBack);
@@ -474,6 +532,36 @@ mod tests {
         // the one chosen isn't there: the AIR
         assert_eq!(pick_output(&outs, Some("wasapi:Gone")).unwrap().id, "asio:M-Audio AIR 192 4");
         assert_eq!(pick_output(&outs[..1], None), None);
+    }
+
+    #[test]
+    fn the_airs_two_drivers_are_one_interface() {
+        // the names on the owner's Windows PC
+        assert!(same_hardware("M-Audio AIR 192 6 ASIO", "Speakers (M-Audio AIR 192 6)"));
+        assert!(same_hardware("Line 1/2 (M-Audio AIR 192 6)", "M-Audio AIR 192 6 ASIO"));
+        assert!(!same_hardware("M-Audio AIR 192 6 ASIO", "Speakers (Realtek(R) Audio)"));
+        assert!(!same_hardware("ASIO4ALL v2", "Speakers (M-Audio AIR 192 6)"));
+        assert!(!same_hardware("ASIO", "Speakers (M-Audio AIR 192 6)"));
+    }
+
+    #[test]
+    fn the_air_is_the_default_input_and_its_asio_first() {
+        let ins = [dev("wasapi:Microphone (Webcam)", false), dev("asio:ASIO4ALL v2", true), dev("wasapi:Line 1/2 (M-Audio AIR 192 6)", false), dev("asio:M-Audio AIR 192 6 ASIO", true)];
+        assert_eq!(pick_input(&ins, None).unwrap().id, "asio:M-Audio AIR 192 6 ASIO");
+        assert_eq!(pick_input(&ins, Some("wasapi:Microphone (Webcam)")).unwrap().id, "wasapi:Microphone (Webcam)");
+        assert_eq!(pick_input(&ins[..2], None), None);
+        // PulseAudio's copy of what the AIR plays isn't a mic
+        assert_eq!(pick_input(&[dev("pulse:Monitor of M-Audio AIR 192 6", false)], None), None);
+    }
+
+    #[test]
+    fn a_chosen_device_stays_in_the_list_while_unplugged() {
+        let found = vec![dev("wasapi:Speakers (Realtek)", false)];
+        let list = with_chosen(found.clone(), Some("asio:M-Audio AIR 192 6 ASIO"));
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[1].id.as_str(), list[1].name.as_str(), list[1].asio), ("asio:M-Audio AIR 192 6 ASIO", "M-Audio AIR 192 6 ASIO (not connected)", true));
+        assert_eq!(with_chosen(found.clone(), Some("wasapi:Speakers (Realtek)")), found);
+        assert_eq!(with_chosen(found.clone(), None), found);
     }
 
     #[test]

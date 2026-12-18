@@ -251,7 +251,11 @@ impl MusicEngine {
     }
     /// The inputs and outputs there are (asks the drivers: not on the window's thread).
     pub fn mic_devices(&self) -> MicDevicesView {
-        MicDevicesView { inputs: mic::inputs().into_iter().map(device_view).collect(), outputs: mic::outputs().into_iter().map(device_view).collect() }
+        let s = self.inner.mic_settings();
+        MicDevicesView {
+            inputs: mic::with_chosen(mic::inputs(), s.input.as_deref()).into_iter().map(device_view).collect(),
+            outputs: mic::with_chosen(mic::outputs(), s.output.as_deref()).into_iter().map(device_view).collect(),
+        }
     }
     /// "12 ms, mic to ear", or when it's measured.
     pub fn mic_delay(&self) -> String {

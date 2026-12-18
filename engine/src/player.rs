@@ -173,12 +173,13 @@ pub fn set_sing_output(id: Option<String>) {
 fn sing_output_device() -> Option<String> {
     let id = SING_OUTPUT.lock().unwrap().clone()?;
     let name = id.split_once(':').map(|(_, n)| n.to_string())?;
+    let asio = id.starts_with("asio:");
     let monitor = gst::DeviceMonitor::new();
     monitor.add_filter(Some("Audio/Sink"), None);
     monitor.start().ok()?;
     let devices = monitor.devices();
     monitor.stop();
-    let made = devices.iter().filter(|d| d.display_name() == name).filter_map(|d| d.create_element(None).ok()).map(|e| {
+    let made = devices.iter().filter(|d| if asio { crate::karaoke::mic::same_hardware(&d.display_name(), &name) } else { d.display_name() == name }).filter_map(|d| d.create_element(None).ok()).map(|e| {
         let factory = e.factory().map(|f| f.name().to_string()).unwrap_or_default();
         let device = e.find_property("device").and_then(|_| e.property::<Option<String>>("device"));
         (factory, device)

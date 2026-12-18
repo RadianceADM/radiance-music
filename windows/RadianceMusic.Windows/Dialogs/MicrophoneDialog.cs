@@ -80,7 +80,7 @@ internal static class MicrophoneDialog
         {
             setting = true;
             input.Items.Clear();
-            input.Items.Add("The system's own input");
+            input.Items.Add("Automatic: the M-Audio AIR when it's connected");
             foreach (var d in devices.Inputs) input.Items.Add(d.Name);
             input.SelectedIndex = Array.FindIndex(devices.Inputs, d => d.Id == s.Input) + 1;
             output.Items.Clear();
@@ -95,7 +95,7 @@ internal static class MicrophoneDialog
         void Keep()
         {
             if (setting) return;
-            // a device that's unplugged now stays chosen until another is picked
+            // the one chosen is in the list even while it's unplugged: it stays chosen until another is picked
             var inId = input.SelectedIndex > 0 ? devices.Inputs[input.SelectedIndex - 1].Id : "";
             var outId = output.SelectedIndex > 0 ? devices.Outputs[output.SelectedIndex - 1].Id : "";
             s = new MicView(inId, (uint)(double.IsNaN(channel.Value) ? 1 : channel.Value), outId, hear.IsOn, phones.SelectedIndex switch { 1 => true, 2 => false, _ => null }, (int)(double.IsNaN(nudge.Value) ? 0 : nudge.Value));

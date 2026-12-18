@@ -13,10 +13,11 @@ impl Ui {
         dialog.add(&page);
         let (ins, outs) = if std::env::var_os("RADIANCE_SHOT").is_some() { shot_devices() } else { (mic::inputs(), mic::outputs()) };
         let s = self.settings.borrow().mic.clone();
+        let (ins, outs) = (mic::with_chosen(ins, s.input.as_deref()), mic::with_chosen(outs, s.output.as_deref()));
 
         let input_group = adw::PreferencesGroup::builder().title("Your Mic").description("The interface or mic you sing into. The M-Audio AIR's own driver (ASIO) gives the shortest delay.").build();
-        let input_names: Vec<String> = std::iter::once("The system's own input".to_string()).chain(ins.iter().map(name_of)).collect();
-        let input = adw::ComboRow::builder().title("Input").model(&gtk::StringList::new(&input_names.iter().map(String::as_str).collect::<Vec<_>>())).build();
+        let input_names: Vec<String> = std::iter::once("Automatic".to_string()).chain(ins.iter().map(name_of)).collect();
+        let input = adw::ComboRow::builder().title("Input").subtitle("Automatic: the M-Audio AIR when it's connected").model(&gtk::StringList::new(&input_names.iter().map(String::as_str).collect::<Vec<_>>())).build();
         input.add_prefix(&gtk::Image::from_icon_name("audio-input-microphone-symbolic"));
         input.set_selected(s.input.as_ref().and_then(|id| ins.iter().position(|d| &d.id == id)).map(|i| i as u32 + 1).unwrap_or(0));
         input_group.add(&input);
