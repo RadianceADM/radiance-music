@@ -55,6 +55,9 @@ internal static class DevActs
             "mixer-open" => window.Bar?.OpenMixer() == true,
             // Sing (#1758): sing:key|tune|mic|up|record|split|headphones|log on its page; recordings: the list
             "sing" => window.Page is Pages.SingPage sing && sing.Act(arg),
+            // Sing in a made-up state (singing, asking, unsplit, splitting, howl, lost, late, score), no mic
+            "sing-shot" => Do(() => { Environment.SetEnvironmentVariable("RADIANCE_SHOT_SING", arg); window.Show("sing"); }),
+            "sing-open" => Do(() => window.Show("sing")),
             "recordings" => window.Content?.XamlRoot is { } krx && Do(() => _ = Dialogs.RecordingsDialog.Show(App.Hub, krx)),
             "splitting" => window.Content?.XamlRoot is { } sx && Do(() => _ = Dialogs.SplittingDialog.Open(App.Hub, sx)),
             "voice" => arg switch { "song" => Native.VoiceMode.Song, "novocals" => Native.VoiceMode.NoVocals, "vocals" => Native.VoiceMode.VocalsOnly, _ => (Native.VoiceMode?)null } is { } vm && Do(() => App.Hub.Engine.SetVoice(vm)),
