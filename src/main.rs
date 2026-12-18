@@ -63,12 +63,17 @@ use gtk::{gdk, glib};
 
 pub use radiance_engine::APP_ID;
 
-const ICONS: [(&str, &str); 11] = [
+const ICONS: [(&str, &str); 15] = [
     ("lossless-symbolic", include_str!("../data/icons/lossless-symbolic.svg")),
     (APP_ID, include_str!("../data/icons/io.github.radianceadm.Music.svg")),
     ("heart-filled-symbolic", include_str!("../data/icons/heart-filled-symbolic.svg")),
     ("heart-outline-symbolic", include_str!("../data/icons/heart-outline-symbolic.svg")),
     ("equalizer-symbolic", include_str!("../data/icons/equalizer-symbolic.svg")),
+    // Sing's controls (the icon theme has none for them)
+    ("sing-key-symbolic", include_str!("../data/icons/sing-key-symbolic.svg")),
+    ("sing-transpose-symbolic", include_str!("../data/icons/sing-transpose-symbolic.svg")),
+    ("sing-tune-symbolic", include_str!("../data/icons/sing-tune-symbolic.svg")),
+    ("sing-reverb-symbolic", include_str!("../data/icons/sing-reverb-symbolic.svg")),
     // a listening party's reactions: the server's own soft pictures (no emoji font needed)
     ("rms-react-fire", include_str!("../data/icons/rms-react-fire.svg")),
     ("rms-react-love", include_str!("../data/icons/rms-react-love.svg")),
@@ -1339,6 +1344,17 @@ fn main() -> glib::ExitCode {
             // RADIANCE_SHOT_SPLITTING=1: the Splitting window open
             if std::env::var_os("RADIANCE_SHOT_SPLITTING").is_some() {
                 ui.shot_splitting();
+            }
+            // RADIANCE_SHOT_SING=singing|howl|lost|unsplit|score: Sing open in that state (a made-up moment of a song)
+            if let Ok(state) = std::env::var("RADIANCE_SHOT_SING") {
+                ui.shot_sing(&state);
+            }
+            // RADIANCE_SHOT_MIC=1: Microphone settings open; RADIANCE_SHOT_RECORDINGS=1: Karaoke Recordings open
+            if std::env::var_os("RADIANCE_SHOT_MIC").is_some() {
+                ui.shot_microphone();
+            }
+            if std::env::var_os("RADIANCE_SHOT_RECORDINGS").is_some() {
+                ui.shot_recordings();
             }
             // RADIANCE_SHOT_SERVERS=1: Servers… open (RADIANCE_SHOT_PAGE=server: the first server's page)
             if std::env::var_os("RADIANCE_SHOT_SERVERS").is_some() {

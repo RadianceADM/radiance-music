@@ -26,6 +26,9 @@ mod guide;
 mod feedback;
 mod report;
 mod update;
+mod sing_page;
+mod mic;
+mod karaoke_recordings;
 use backdrop::Backdrop;
 use lens::Lens;
 
@@ -842,7 +845,7 @@ pub struct Ui {
 impl Ui {
     pub fn build(app: &adw::Application) -> Rc<Ui> {
         let provider = gtk::CssProvider::new();
-        provider.load_from_string(&format!("{CSS}\n{}\n{}", home::CSS, rms::CSS));
+        provider.load_from_string(&format!("{CSS}\n{}\n{}\n{}", home::CSS, rms::CSS, sing_page::CSS));
         if let Some(display) = gdk::Display::default() {
             gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
             gtk::style_context_add_provider_for_display(&display, &LOOK.with(|l| l.clone()), gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
@@ -2152,6 +2155,10 @@ impl Ui {
         quality_slot.append(&self.bar_quality);
         end.append(&quality_slot);
         end.append(&self.bar_heart);
+        // Sing (#1758): your voice on the mic with the song (its own page; see sing_page.rs)
+        let sing_button = gtk::Button::builder().icon_name("audio-input-microphone-symbolic").tooltip_text("Sing: your voice on the mic, with this song").valign(gtk::Align::Center).css_classes(["flat", "circular"]).build();
+        end.append(&sing_button);
+        self.add_sing_page(&sing_button);
         end.append(&self.lyrics_button);
         end.append(&self.queue_button);
         end.append(&self.window_buttons);
@@ -2185,6 +2192,10 @@ impl Ui {
         looks.append(Some("Stone"), Some("win.look::stone"));
         looks.append(Some("True Black"), Some("win.look::black"));
         menu.append_section(Some("Look"), &looks);
+        let singing = gio::Menu::new();
+        singing.append(Some("Microphone…"), Some("win.microphone"));
+        singing.append(Some("Karaoke Recordings"), Some("win.karaoke-recordings"));
+        menu.append_section(None, &singing);
         let splitting = gio::Menu::new();
         splitting.append(Some("Splitting…"), Some("win.splitting"));
         splitting.append(Some("Pause Splitting"), Some("win.split-pause"));
@@ -2412,6 +2423,22 @@ impl Ui {
             }
         });
         self.window.add_action(&servers_action);
+        let me3 = me.clone();
+        let microphone = gio::SimpleAction::new("microphone", None);
+        microphone.connect_activate(move |_, _| {
+            if let Some(me) = me3.upgrade() {
+                me.microphone_dialog();
+            }
+        });
+        self.window.add_action(&microphone);
+        let me3 = me.clone();
+        let recordings = gio::SimpleAction::new("karaoke-recordings", None);
+        recordings.connect_activate(move |_, _| {
+            if let Some(me) = me3.upgrade() {
+                me.karaoke_recordings_dialog();
+            }
+        });
+        self.window.add_action(&recordings);
         let splitting = gio::SimpleAction::new("splitting", None);
         splitting.connect_activate(move |_, _| {
             if let Some(me) = me.upgrade() {
@@ -3549,6 +3576,8 @@ impl Ui {
                 self.voice_group.set_active_name(Some(v.label()));
             }
             ("mixer", _) => self.mixer_row.set_expanded(true),
+            // Sing: sing:open, sing:up, sing:record, sing:leave
+            ("sing", what) => self.act_sing(what),
             // the Mixer's split buttons
             ("split", how) => {
                 let t = self.current.borrow().clone();
@@ -3620,6 +3649,16 @@ impl Ui {
     /// Opens the Mixer (screenshots).
     pub fn shot_mixer(&self) {
         self.mixer_row.set_expanded(true);
+    }
+
+    /// Microphone settings open (screenshots).
+    pub fn shot_microphone(self: &Rc<Self>) {
+        self.microphone_dialog();
+    }
+
+    /// Karaoke Recordings open (screenshots).
+    pub fn shot_recordings(self: &Rc<Self>) {
+        self.karaoke_recordings_dialog();
     }
 
     /// The Splitting window open (screenshots).

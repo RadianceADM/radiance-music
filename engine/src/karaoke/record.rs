@@ -106,8 +106,8 @@ impl Recording {
             for (i, f) in block.chunks_exact(ch).enumerate() {
                 let v = self.voice_at(at + Duration::from_secs_f64(i as f64 / rate as f64) + self.delay);
                 let (l, r) = (f[0], if ch > 1 { f[1] } else { f[0] });
-                out.push(l + v);
-                out.push(r + v);
+                out.push(rounded_off(l + v));
+                out.push(rounded_off(r + v));
             }
             self.write(rate, &out);
             // the voice before this block's time isn't needed again
@@ -196,6 +196,14 @@ fn writer(path: &Path, rate: u32) -> Result<(gst::Pipeline, gst_app::AppSrc), St
 /// The recording being made (one at a time), and whether there is one (checked on every block, cheaply).
 static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
 static ON: AtomicBool = AtomicBool::new(false);
+
+/// The song and a voice together can go over full: the tops are rounded off above 0.8, never cut (a crackle).
+fn rounded_off(x: f32) -> f32 {
+    const KNEE: f32 = 0.8;
+    const ROOM: f32 = 0.19;
+    let over = x.abs() - KNEE;
+    if over <= 0.0 { x } else { x.signum() * (KNEE + ROOM * (over / ROOM).tanh()) }
+}
 
 /// Starts recording Sing (the voice and the song as heard) for `song`; its file. A recording already going is
 /// finished first.
@@ -308,6 +316,30 @@ mod tests {
         let apart_ms = (voice_at as f64 - music_at as f64).abs() * 1000.0 / 44_100.0;
         assert!(apart_ms <= 5.0, "voice at {voice_at}, music at {music_at}: {apart_ms} ms apart");
         assert!((music_at as i64 - 44_100).abs() <= 2, "music at {music_at}");
+    }
+
+    #[test]
+    fn a_loud_voice_on_a_loud_song_is_not_clipped() {
+        gst::init().unwrap();
+        let dir = std::env::temp_dir().join(format!("radiance-record-loud-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut r = Recording::create(&dir.join("loud.flac"), Duration::ZERO).unwrap();
+        let t0 = Instant::now();
+        let tone = |hz: f64, i: usize| (0.9 * (std::f64::consts::TAU * hz * i as f64 / 48_000.0).sin()) as f32;
+        for b in 0..100 {
+            let at = t0 + Duration::from_millis(10 * b as u64);
+            let song: Vec<f32> = (0..480).flat_map(|i| [tone(220.0, b * 480 + i); 2]).collect();
+            let voice: Vec<f32> = (0..480).map(|i| tone(221.0, b * 480 + i)).collect();
+            r.push_voice(at, &voice);
+            r.push_music(at, 48_000, 2, &song);
+        }
+        let (_, out) = decode(&r.finish().unwrap());
+        assert!(out.len() > 40_000, "{} frames", out.len());
+        let top = out.iter().fold(0f32, |a, s| a.max(s[0].abs()));
+        assert!(top > 0.9 && top < 0.999, "peak {top}");
+        // rounded off, not cut flat: no run of samples at the very top
+        let flat = out.windows(4).filter(|w| w.iter().all(|s| s[0].abs() >= 0.999)).count();
+        assert_eq!(flat, 0);
     }
 
     #[test]
