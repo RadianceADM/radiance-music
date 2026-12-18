@@ -558,13 +558,13 @@ fn listen(voice: &gst::Element, shared: Arc<Shared>) {
 }
 
 /// The mic pipeline's delay: its latency (the driver's in and out) plus the chain's own.
-fn delay_ms(p: &gst::Pipeline) -> Option<f32> {
+fn delay_ms(p: &gst::Pipeline, tuned: bool) -> Option<f32> {
     let mut q = gst::query::Latency::new();
     if !p.query(&mut q) {
         return None;
     }
     let (_, min, _) = q.result();
-    let chain = VoiceChain::new(RATE).latency_samples() as f32 * 1000.0 / RATE as f32;
+    let chain = if tuned { VoiceChain::new(RATE).latency_samples() as f32 * 1000.0 / RATE as f32 } else { 0.0 };
     Some(min.nseconds() as f32 / 1e6 + chain)
 }
 
@@ -581,7 +581,8 @@ fn watch(shared: Arc<Shared>, first: (gst::Pipeline, Route), stop: Arc<AtomicBoo
             Some(p) => {
                 let Some(bus) = p.bus() else { break };
                 if !told_delay && since.elapsed() > Duration::from_millis(200) {
-                    if let Some(ms) = delay_ms(p) {
+                    let tuned = shared.voice.lock().unwrap_or_else(|e| e.into_inner()).tune_on;
+                    if let Some(ms) = delay_ms(p, tuned) {
                         DELAY_MS.store(ms.to_bits(), Ordering::Relaxed);
                         crate::log::note(&format!("mic: {ms:.1} ms, mic to ear ({route:?})"));
                         (shared.events)(SingEvent::Delay(ms));

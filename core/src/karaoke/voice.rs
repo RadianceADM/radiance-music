@@ -45,12 +45,17 @@ pub struct VoiceChain {
     held_on: Option<f32>,
     period: f32,
     last: Option<Pitch>,
+    /// How much of the shifter is heard (1: auto-tune on, 0: off), and the block before it.
+    tuned: f32,
+    dry: Vec<f32>,
 }
 
 /// Quieter than this (RMS of a block) is closed off: the room's hiss, the next room.
 const GATE_OPEN: f32 = 0.003;
 /// The centre follows the note over ~150 ms: a 4–8 Hz vibrato passes it by.
 const CENTRE_S: f32 = 0.150;
+/// How much nearer (semitones) another note must be before auto-tune moves to it.
+const STAY: f32 = 0.2;
 /// The gentlest retune glides over 120 ms.
 const GENTLEST_S: f32 = 0.120;
 
@@ -71,6 +76,8 @@ impl VoiceChain {
             held_on: None,
             period: rate as f32 / 200.0,
             last: None,
+            tuned: 1.0,
+            dry: Vec::new(),
         }
     }
 
@@ -105,7 +112,12 @@ impl VoiceChain {
                 self.centre = Some(centre);
                 let h = s.humanize.clamp(0.0, 1.0);
                 let follow = sung + (centre - sung) * h;
-                let target = target_midi(follow, &s.scale);
+                // a voice between two notes stays on the one it has until it's clearly nearer the other
+                let nearest = target_midi(follow, &s.scale);
+                let target = match self.held_on {
+                    Some(h) if target_midi(h, &s.scale) == h && (follow - h).abs() < (follow - nearest).abs() + STAY => h,
+                    _ => nearest,
+                };
                 if self.held_on == Some(target) {
                     self.held += dt;
                 } else {
@@ -125,7 +137,15 @@ impl VoiceChain {
             self.centre = None;
         }
         let ratio = 2f32.powf(self.correction / 12.0);
+        // auto-tune off: the voice as it comes, without the shifter's delay (eased over 10 ms)
+        self.dry.clear();
+        self.dry.extend_from_slice(mono);
         self.shifter.process(mono, ratio, self.period);
+        let (tuned, step) = (if s.tune_on { 1.0 } else { 0.0 }, 1.0 / (0.010 * self.rate));
+        for (v, d) in mono.iter_mut().zip(&self.dry) {
+            self.tuned += (tuned - self.tuned).clamp(-step, step);
+            *v = d + (*v - d) * self.tuned;
+        }
         // reverb, then gain (and the gate)
         let wet = s.reverb.clamp(0.0, 1.0);
         let (dry, wet_gain) = (1.0 - 0.4 * wet, 1.5 * wet);
@@ -150,7 +170,7 @@ impl VoiceChain {
         self.howl_now
     }
 
-    /// The chain's own delay (samples).
+    /// The chain's own delay with auto-tune on (samples; off: none).
     pub fn latency_samples(&self) -> usize {
         self.shifter.latency_samples()
     }
@@ -223,6 +243,38 @@ mod tests {
         let heard: Vec<f32> = out.iter().skip(20).flatten().copied().collect();
         assert!(!heard.is_empty());
         assert!(heard.iter().all(|m| (m - 61.4).abs() * 100.0 < 5.0), "{heard:?}");
+    }
+
+    #[test]
+    fn tune_off_is_the_voice_at_once() {
+        // noise: only one lag fits. Tune on (the shifter's delay), then off: the voice comes out with no delay at all
+        let mut r = 1u32;
+        let x: Vec<f32> = (0..RATE as usize)
+            .map(|_| {
+                r = r.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (r >> 16) as f32 / 65_536.0 * 0.4 - 0.2
+            })
+            .collect();
+        let mut chain = VoiceChain::new(RATE);
+        let mut out = Vec::new();
+        for (i, b) in x.chunks(120).enumerate() {
+            let mut b = b.to_vec();
+            chain.process(&mut b, &VoiceSettings { tune_on: i < 100, ..hard(C_MAJOR) });
+            out.extend(b);
+        }
+        let n = 24_000;
+        let fit = |lag: usize| (n..n + 8_000).map(|i| out[i] * x[i - lag]).sum::<f32>();
+        let best = (0..500).max_by(|a, b| fit(*a).total_cmp(&fit(*b))).unwrap();
+        assert_eq!(best, 0, "{best} samples late");
+    }
+
+    #[test]
+    fn a_voice_between_two_notes_stays_on_one() {
+        // half way between C and C sharp, wavering 6 cents either way, 5 times a second
+        let x = sing(|i| 60.5 + 0.06 * (TAU * 5.0 * i as f32 / RATE as f32).sin(), 2 * RATE as usize);
+        let heard: Vec<f32> = run(&x, &hard(Scale::Chromatic)).iter().skip(40).flatten().copied().collect();
+        let (lo, hi) = heard.iter().fold((f32::MAX, f32::MIN), |(lo, hi), m| (lo.min(*m), hi.max(*m)));
+        assert!(heard.len() > 200 && hi - lo < 0.4, "it goes {lo} to {hi}");
     }
 
     #[test]
