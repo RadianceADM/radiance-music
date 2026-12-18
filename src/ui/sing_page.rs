@@ -87,6 +87,8 @@ thread_local! {
     static ASKING: Cell<bool> = const { Cell::new(false) };
     static VIEW: RefCell<Option<Rc<View>>> = const { RefCell::new(None) };
     static NOW: RefCell<Option<Sung>> = const { RefCell::new(None) };
+    /// The mic running from the song that ended to the one that starts (the voice never stops between them).
+    static CARRY: RefCell<Option<session::Carry>> = const { RefCell::new(None) };
 }
 
 fn view() -> Option<Rc<View>> {
@@ -338,7 +340,7 @@ impl Ui {
             self.ask_headphones(t);
             return;
         }
-        self.begin_sing(&t);
+        self.begin_sing(&t, true);
     }
 
     /// The first Sing: headphones or speakers.
@@ -361,31 +363,42 @@ impl Ui {
                 s.mic.hear_myself = phones;
                 settings::save(&s);
             }
-            me.begin_sing(&t);
+            me.begin_sing(&t, true);
         });
         ask.present(Some(&self.window));
     }
 
     /// Sing for `t`: split first if it must be, else its key and guide, the mic, the guide voice down.
-    fn begin_sing(self: &Rc<Self>, t: &Track) {
+    /// `auto`: a song not split yet is split by itself when it can be (a tap on Sing, or a song that plays);
+    /// not for a song passed by while nothing plays.
+    fn begin_sing(self: &Rc<Self>, t: &Track, auto: bool) {
         let Some(v) = view() else { return };
         v.title.set_label(&format!("{} · {}", t.title, t.artist));
         v.banner.set_revealed(false);
         let Some(vocals) = split::ready_part(t, "vocals") else {
+            CARRY.set(None);
             UNSPLIT.set(Some(t.key()));
             v.states.set_visible_child_name("unsplit");
             v.bar.set_visible(false); // nothing to set yet
             v.split_button.set_visible(true);
             v.split_ring.set_visible(false);
             v.split_note.set_visible(false);
+            if auto && std::env::var_os("RADIANCE_SHOT").is_none() {
+                self.split_for_sing();
+            }
             return;
         };
         UNSPLIT.set(None);
         v.states.set_visible_child_name("singing");
         v.bar.set_visible(true);
+        let mut session = Session::new(t.clone());
+        // the mic of the song before goes on, if its settings are the same (the key of the voice follows when found)
+        if let Some(c) = CARRY.take() {
+            session.adopt(c, &self.settings.borrow().mic);
+        }
         NOW.with(|n| {
             // (sing_frame takes the lyrics, and again when they come later)
-            *n.borrow_mut() = Some(Sung { session: Session::new(t.clone()), lines: Vec::new(), shot_at: None })
+            *n.borrow_mut() = Some(Sung { session, lines: Vec::new(), shot_at: None })
         });
         // the guide voice starts off (the singer's part is yours); the next songs keep it where it's put
         if BEFORE.with_borrow(|b| b.vocals.is_none()) {
@@ -427,7 +440,12 @@ impl Ui {
                     }
                 }
                 me.show_key();
-                me.start_mic();
+                // a mic that goes on from the song before takes this song's key now; else it starts
+                if NOW.with_borrow(|n| n.as_ref().is_some_and(|s| s.session.has_mic())) {
+                    me.tell_the_mic();
+                } else {
+                    me.start_mic();
+                }
             },
         );
     }
@@ -616,7 +634,17 @@ impl Ui {
                 return glib::ControlFlow::Break;
             }
             if split::ready_part(&t, "vocals").is_some() {
-                me.begin_sing(&t);
+                me.begin_sing(&t, true);
+                return glib::ControlFlow::Break;
+            }
+            // it stopped without its parts: back to the button, with why (not tried again by itself)
+            if !me.fast_busy(&t) {
+                if let Some(v) = view() {
+                    v.split_ring.set_visible(false);
+                    v.split_button.set_visible(true);
+                    v.split_note.set_label("The song couldn't be split. Try again.");
+                    v.split_note.set_visible(true);
+                }
                 return glib::ControlFlow::Break;
             }
             glib::ControlFlow::Continue
@@ -632,6 +660,7 @@ impl Ui {
     /// Sing isn't open (any more): the mic off, and the song as it was before.
     fn sing_closed(self: &Rc<Self>) {
         self.stop_session();
+        CARRY.set(None);
         UNSPLIT.set(None);
         if let Some(vocals) = BEFORE.with_borrow_mut(|b| b.vocals.take()) {
             self.part_gains.borrow_mut().insert("vocals".into(), vocals);
@@ -644,9 +673,15 @@ impl Ui {
     /// Ends this song's singing (the song changed or ended, or Sing closed): the mic and a recording stop;
     /// a song sung to its end gets its score card.
     fn stop_session(self: &Rc<Self>) {
+        self.stop_session_keeping(false);
+    }
+
+    /// stop_session, but with `keep_mic` the mic goes on for the next song's Sing (Sing closed: it stops).
+    fn stop_session_keeping(self: &Rc<Self>, keep_mic: bool) {
         let Some(Sung { session: mut s, shot_at, .. }) = NOW.with(|n| n.borrow_mut().take()) else { return };
         let total = s.score();
         self.recording_kept(s.stop_recording());
+        CARRY.set(if keep_mic { s.take_mic() } else { None });
         if let Some(v) = view() {
             v.record.set_active(false); // (its handler finds no session: nothing more)
             v.banner.set_revealed(false);
@@ -692,16 +727,18 @@ impl Ui {
             let playing = self.player.borrow().as_ref().is_some_and(|p| p.playing());
             let asked = UNSPLIT.with_borrow(|u| u.as_deref() == Some(t.key().as_str()));
             if playing && !asked && !ASKING.get() && std::env::var_os("RADIANCE_SHOT").is_none() {
-                self.begin_sing(&t);
+                self.begin_sing(&t, true);
             }
             return;
         }
         // the song moved on to another, or started over (repeat): its score, then Sing for the one playing
         let changed = NOW.with(|n| n.borrow().as_ref().is_some_and(|s| s.shot_at.is_none() && (self.current.borrow().as_ref().is_some_and(|c| c.key() != s.session.song.key()) || s.session.started_over(at))));
         if changed {
-            self.stop_session();
-            if let Some(t) = self.current.borrow().clone() {
-                self.begin_sing(&t);
+            let next = self.current.borrow().clone();
+            self.stop_session_keeping(next.is_some());
+            if let Some(t) = next {
+                let playing = self.player.borrow().as_ref().is_some_and(|p| p.playing());
+                self.begin_sing(&t, playing);
             }
             return;
         }
