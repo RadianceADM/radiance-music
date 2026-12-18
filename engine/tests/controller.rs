@@ -3401,7 +3401,7 @@ fn sing_asks_splits_and_starts_by_itself() {
     assert!(until(2.0, || c.sing().key_text == "Key: C minor" && c.sing().semis == 3), "{:?}", c.sing());
     c.sing_close();
     assert!(until(2.0, || c.sing().stage == SingStage::Closed && gain(&c, "vocals") == 1.0), "{:?} {:?}", c.sing(), c.now().mix.parts);
-    assert_eq!(c.sing_frame().level, 0.0, "the mic is still on");
+    assert!(!c.sing().live && c.sing_frame().level == 0.0, "the mic is still on");
     c.quit();
 }
 

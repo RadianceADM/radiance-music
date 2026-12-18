@@ -335,7 +335,8 @@ public sealed partial class SingPage : Page
         Show(unsplit, s.Stage is SingStageView.Unsplit or SingStageView.Splitting);
         // nothing playing: said here too (the note says it once)
         if (s.Stage == SingStageView.Closed && s.Song == null) title.Text = "Play a song first, then open Sing";
-        bar.Visibility = score.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        Show(bar, on);
+        Show(score, s.Live);
         var splitting = s.Stage == SingStageView.Splitting;
         splitButton.Visibility = splitting ? Visibility.Collapsed : Visibility.Visible;
         splitRing.Visibility = splitting ? Visibility.Visible : Visibility.Collapsed;
@@ -380,8 +381,10 @@ public sealed partial class SingPage : Page
         else cardAway.Stop();
         Motion.Fade(card, s.Card != null);
 
-        if (on && !frames.IsRunning) frames.Start();
-        else if (!on) frames.Stop();
+        // (nothing drawn 30 times a second once the song is over)
+        if (on && s.Live && !frames.IsRunning) frames.Start();
+        else if (!on || !s.Live) frames.Stop();
+        if (!s.Live) meter.Value = 0;
         if (on) Frame_();
     }
 

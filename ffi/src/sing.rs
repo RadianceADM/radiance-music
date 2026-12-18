@@ -24,6 +24,8 @@ pub enum SingStageView {
 pub struct SingView {
     pub stage: SingStageView,
     pub song: Option<SongView>,
+    /// A song is being sung now (false: the last one is over, and nothing plays).
+    pub live: bool,
     /// Under Split and Sing ("": nothing to say).
     pub note: String,
     /// "Key: A minor".
@@ -148,6 +150,7 @@ fn sing_view(s: SingState) -> SingView {
             SingStage::Singing => SingStageView::Singing,
         },
         song: s.song.as_ref().map(SongView::from),
+        live: s.live,
         note: s.note,
         key: key_index(s.key),
         key_text: if s.key_text.is_empty() { "Key".into() } else { s.key_text },

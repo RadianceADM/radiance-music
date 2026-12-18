@@ -41,6 +41,8 @@ pub struct SingCard {
 pub struct SingState {
     pub stage: SingStage,
     pub song: Option<Track>,
+    /// A song is being sung now (false: the last one is over, and nothing plays).
+    pub live: bool,
     /// Under Split and Sing: it's splitting, or why it can't.
     pub note: String,
     pub key_text: String,
@@ -551,6 +553,7 @@ impl Engine {
         };
         if let Some(x) = s.session.borrow().as_ref() {
             state.song = Some(x.song.clone());
+            state.live = true;
             state.key_text = x.key_text();
             state.key = x.key();
             state.semis = x.semis;
