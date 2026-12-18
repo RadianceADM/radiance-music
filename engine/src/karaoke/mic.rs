@@ -478,14 +478,23 @@ fn assemble(shared: &Arc<Shared>, input: Option<&(AudioDevice, gst::Device)>, ou
     let (conv, res, conv2) = (make("audioconvert")?, make("audioresample")?, make("audioconvert")?);
     let caps = gst::ElementFactory::make("capsfilter").property("caps", gst::Caps::builder("audio/x-raw").field("format", "F32LE").field("rate", RATE as i32).field("layout", "interleaved").build()).build().map_err(|e| e.to_string())?;
     let voice = gst::ElementFactory::make("identity").name("voice").build().map_err(|e| e.to_string())?;
+    // the output waits for its turn on a thread of its own: an ASIO driver keeps only two blocks of the mic, and
+    // whatever isn't read in time is lost
+    let queue = gst::ElementFactory::make("queue").name("voicequeue").property("max-size-buffers", 8u32).property("max-size-bytes", 0u32).property("max-size-time", 0u64).property_from_str("leaky", "downstream").build().map_err(|e| e.to_string())?;
+    if let Some(pad) = queue.static_pad("src") {
+        pad.add_probe(gst::PadProbeType::BUFFER, |_, _| {
+            first_in_line();
+            gst::PadProbeReturn::Ok
+        });
+    }
     let out = sink(out)?;
     let recording = std::env::var_os("RADIANCE_RECORD_VOICE").is_some();
     let out_caps = gst::ElementFactory::make("capsfilter").build().map_err(|e| e.to_string())?;
     if recording {
         out_caps.set_property("caps", gst::Caps::builder("audio/x-raw").field("format", "F32LE").field("channels", 1).build());
     }
-    pipeline.add_many([&src, &conv, &res, &caps, &voice, &conv2, &out_caps, &out]).map_err(|e| e.to_string())?;
-    gst::Element::link_many([&src, &conv, &res, &caps, &voice, &conv2, &out_caps, &out]).map_err(|e| e.to_string())?;
+    pipeline.add_many([&src, &conv, &res, &caps, &voice, &queue, &conv2, &out_caps, &out]).map_err(|e| e.to_string())?;
+    gst::Element::link_many([&src, &conv, &res, &caps, &voice, &queue, &conv2, &out_caps, &out]).map_err(|e| e.to_string())?;
     listen(&voice, shared.clone());
     // RADIANCE_RECORD_VOICE=file: what the output gets is added to the file (raw 32-bit float; tests)
     if let (Some(f), Some(pad)) = (std::env::var_os("RADIANCE_RECORD_VOICE"), out.static_pad("sink")) {
@@ -509,6 +518,28 @@ fn assemble(shared: &Arc<Shared>, input: Option<&(AudioDevice, gst::Device)>, ou
     Ok(pipeline)
 }
 
+/// Windows: this thread goes before ordinary ones (its "Pro Audio" class), so a block is never late because the
+/// PC is busy. Once a thread; elsewhere the sound server's own threads see to it.
+fn first_in_line() {
+    #[cfg(windows)]
+    {
+        #[link(name = "avrt")]
+        extern "system" {
+            fn AvSetMmThreadCharacteristicsW(task: *const u16, index: *mut u32) -> *mut std::ffi::c_void;
+        }
+        thread_local!(static ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        if !ASKED.replace(true) {
+            let task: Vec<u16> = "Pro Audio\0".encode_utf16().collect();
+            let mut index = 0;
+            // SAFETY: a zero-ended name and a place for the index, both alive through the call; the class goes
+            // with the thread when it ends
+            if unsafe { AvSetMmThreadCharacteristicsW(task.as_ptr(), &mut index) }.is_null() {
+                crate::log::note("mic: Windows gave no Pro Audio thread");
+            }
+        }
+    }
+}
+
 /// The voice chain on the mic's blocks, in place; the tap, the events.
 fn listen(voice: &gst::Element, shared: Arc<Shared>) {
     let Some(pad) = voice.static_pad("src") else { return };
@@ -516,6 +547,7 @@ fn listen(voice: &gst::Element, shared: Arc<Shared>) {
     let last_pitch = Mutex::new(Instant::now() - Duration::from_secs(1));
     let last_howl = Mutex::new(HowlState::Quiet);
     pad.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
+        first_in_line();
         let Some(caps) = pad.current_caps() else { return gst::PadProbeReturn::Ok };
         let Some(st) = caps.structure(0) else { return gst::PadProbeReturn::Ok };
         let channels = st.get::<i32>("channels").unwrap_or(1).max(1) as usize;
@@ -573,6 +605,7 @@ fn watch(shared: Arc<Shared>, first: (gst::Pipeline, Route), stop: Arc<AtomicBoo
     let (first, mut route) = first;
     let mut now = Some(first);
     let mut shared_only = false;
+    let (mut gaps, mut gaps_at) = (0u32, Instant::now());
     let mut told_delay = false;
     let mut since = Instant::now();
     let mut retry_at: Option<Instant> = None;
@@ -589,7 +622,19 @@ fn watch(shared: Arc<Shared>, first: (gst::Pipeline, Route), stop: Arc<AtomicBoo
                         told_delay = true;
                     }
                 }
-                let msg = bus.timed_pop_filtered(gst::ClockTime::from_mseconds(50), &[gst::MessageType::Eos, gst::MessageType::Error]);
+                let msg = bus.timed_pop_filtered(gst::ClockTime::from_mseconds(50), &[gst::MessageType::Eos, gst::MessageType::Error, gst::MessageType::Warning]);
+                // the driver's "can't record fast enough": a piece of the voice was lost (said in the log, counted)
+                let msg = match msg {
+                    Some(m) if m.type_() == gst::MessageType::Warning => {
+                        gaps += 1;
+                        None
+                    }
+                    m => m,
+                };
+                if gaps > 0 && gaps_at.elapsed() > Duration::from_secs(10) {
+                    crate::log::note(&format!("mic: {gaps} pieces of the voice lost in {:.0} s", gaps_at.elapsed().as_secs_f32()));
+                    (gaps, gaps_at) = (0, Instant::now());
+                }
                 if let Some(msg) = msg {
                     if let gst::MessageView::Error(e) = msg.view() {
                         crate::log::note(&format!("mic: stopped ({route:?}): {} ({:?})", e.error(), e.debug()));
@@ -738,6 +783,36 @@ mod tests {
         // no pair holds it (5/6 isn't listed): the first of the interface, the channel as it was
         assert_eq!(pick(4), Some(("w:a".into(), 4)));
         assert_eq!(shared_twin(&list[3..], &asio, 0), None);
+    }
+
+    /// On the owner's AIR the output's own waiting held the mic's thread: 256 of every 384 samples were lost.
+    #[test]
+    fn the_output_never_holds_up_the_mic() {
+        std::env::set_var("RADIANCE_SILENT", "1");
+        gst::init().unwrap();
+        let settings = MicSettings { input: Some("test:220".into()), ..MicSettings::default() };
+        let shared = Arc::new(Shared {
+            voice: Arc::new(Mutex::new(settings.voice)),
+            hear: Arc::new(AtomicBool::new(true)),
+            settings,
+            events: Arc::new(|_| {}),
+            tap: Mutex::new(None),
+            started: Mutex::new((None, None)),
+            pick: AtomicUsize::new(0),
+        });
+        let p = assemble(&shared, None, None).unwrap();
+        let on = |pad: gst::Pad| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+                let _ = tx.send(std::thread::current().id());
+                gst::PadProbeReturn::Ok
+            });
+            rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        };
+        let mic = on(p.by_name("voice").unwrap().static_pad("sink").unwrap());
+        let out = on(p.iterate_sinks().next().unwrap().unwrap().static_pad("sink").unwrap());
+        p.set_state(gst::State::Null).unwrap();
+        assert_ne!(mic, out, "the mic waits for the output");
     }
 
     #[test]
