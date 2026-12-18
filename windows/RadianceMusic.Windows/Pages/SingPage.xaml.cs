@@ -47,7 +47,7 @@ public sealed partial class SingPage : Page
     private readonly ToggleSwitch tune = new() { Header = "Auto-tune" };
     private readonly Slider strength = Percent("Strength (gentle to hard)"), humanize = Percent("Humanize (keeps your vibrato)"), reverb = Percent("Reverb on your voice"), guide = Percent("Guide voice (the song's singer)");
     private readonly Slider gain = new() { Header = "Mic level (dB)", Minimum = -12, Maximum = 12, StepFrequency = 1, Width = 260 };
-    private readonly Microsoft.UI.Xaml.Controls.Primitives.ToggleButton record = new();
+    private readonly Microsoft.UI.Xaml.Controls.Primitives.ToggleButton record = new(), hear = new();
     private readonly TextBlock recordText = new();
     private readonly TextBlock splitNote = PageKit.Note();
     private readonly ProgressRing splitRing = new() { IsActive = false, Width = 32, Height = 32, Visibility = Visibility.Collapsed };
@@ -230,6 +230,15 @@ public sealed partial class SingPage : Page
         var guideButton = Opens("\uE77B", new TextBlock { Text = "Guide Voice" }, "The song's own singer, off to full", Column(guide), new Flyout());
         var gainButton = Opens("\uE767", new TextBlock { Text = "Mic Level" }, "How loud your voice is (dB)", Column(gain), new Flyout());
 
+        var ear = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        ear.Children.Add(new FontIcon { Glyph = "\uE7F6", FontSize = 14 });
+        ear.Children.Add(new TextBlock { Text = "Hear Myself" });
+        hear.Content = ear;
+        hear.Padding = new Thickness(14, 6, 14, 6);
+        ToolTipService.SetToolTip(hear, "Your voice through the app, with auto-tune and reverb. Best with headphones: on speakers it can howl");
+        hear.Click += (_, _) => hub?.Engine.SingHearMyself(hear.IsChecked == true);
+        Motion.AddPressScale(hear);
+
         var rec = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         rec.Children.Add(new FontIcon { Glyph = "\uE7C8", FontSize = 14 });
         recordText.Text = "Record";
@@ -240,7 +249,7 @@ public sealed partial class SingPage : Page
         record.Click += (_, _) => hub?.Engine.SingRecord(record.IsChecked == true);
         Motion.AddPressScale(record);
 
-        foreach (var e in new UIElement[] { keyButton, transpose, tuneButton, reverbButton, guideButton, gainButton, record }) bar.Children.Add(e);
+        foreach (var e in new UIElement[] { keyButton, transpose, tuneButton, reverbButton, guideButton, gainButton, hear, record }) bar.Children.Add(e);
         tune.Toggled += (_, _) => VoiceMoved();
         foreach (var s in new[] { strength, humanize, reverb, gain }) s.ValueChanged += (_, _) => VoiceMoved();
         guide.ValueChanged += (_, e) =>
@@ -357,6 +366,7 @@ public sealed partial class SingPage : Page
         transposeText.Text = s.TransposeText;
         lower.IsEnabled = s.CanLower;
         raise.IsEnabled = s.CanRaise;
+        hear.IsChecked = s.HearMyself;
         record.IsChecked = s.Recording;
         recordText.Text = s.Recording ? "Recording" : "Record";
         if (!voiceLater.IsRunning)

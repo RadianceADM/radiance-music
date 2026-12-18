@@ -3415,6 +3415,10 @@ fn sing_asks_splits_and_starts_by_itself() {
     assert!(until(4.0, || gain(&c, "vocals") == 0.0), "the singer is still there: {:?}", c.now().mix.parts);
     assert!(until(20.0, || c.sing().key.is_some()), "no key: {:?}", c.sing());
     assert!(until(5.0, || c.sing_frame().level > 0.05 && c.sing_frame().line.iter().any(|(_, m)| m.is_some())), "the mic isn't heard");
+    // the bar's Hear Myself: shown as it is, and kept
+    assert!(!c.sing().hear_myself);
+    c.sing_hear_myself(true);
+    assert!(until(2.0, || c.sing().hear_myself && c.mic_settings().hear_myself), "{:?}", c.sing());
     c.sing_pick_key(Some(Key { root: 9, minor: true }));
     c.sing_transpose(3);
     assert!(until(2.0, || c.sing().key_text == "Key: C minor" && c.sing().semis == 3), "{:?}", c.sing());

@@ -42,6 +42,8 @@ pub struct SingView {
     pub recording: bool,
     pub voice: SingVoiceView,
     pub guide_voice: f64,
+    /// Your voice is heard through the app.
+    pub hear_myself: bool,
     pub card: Option<SingCardView>,
 }
 
@@ -162,6 +164,7 @@ fn sing_view(s: SingState) -> SingView {
         recording: s.recording,
         voice: voice_view(&s.voice),
         guide_voice: s.guide_voice,
+        hear_myself: s.hear_myself,
         card: s.card.map(|c| SingCardView {
             title: format!("You sang “{}”", c.title),
             score: c.score as u32,
@@ -234,6 +237,9 @@ impl MusicEngine {
     }
     pub fn sing_record(&self, on: bool) {
         self.inner.sing_record(on);
+    }
+    pub fn sing_hear_myself(&self, on: bool) {
+        self.inner.sing_hear_myself(on);
     }
     pub fn sing_use_monitor(&self) {
         self.inner.sing_use_monitor();

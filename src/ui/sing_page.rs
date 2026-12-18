@@ -65,6 +65,7 @@ struct View {
     reverb: gtk::Scale,
     guide: gtk::Scale,
     level: gtk::Scale,
+    hear: gtk::ToggleButton,
     record: gtk::ToggleButton,
     split_note: gtk::Label,
     split_button: gtk::Button,
@@ -207,15 +208,17 @@ impl Ui {
         let (guide_button, _) = menu_button("audio-speakers-symbolic", "Guide Voice", "The song's own singer, off to full", &pop_with(&[("Guide voice (the song's singer)", guide.upcast_ref())]));
         let level = slider(-12.0, 12.0, 1.0, s.gain_db as f64);
         let (level_button, _) = menu_button("audio-volume-high-symbolic", "Mic Level", "How loud your voice is (dB)", &pop_with(&[("Mic level (dB)", level.upcast_ref())]));
+        let (hear_child, _) = icon_label("audio-headphones-symbolic", "Hear Myself");
+        let hear = gtk::ToggleButton::builder().child(&hear_child).active(self.settings.borrow().mic.hear_myself).tooltip_text("Your voice through the app, with auto-tune and reverb. Best with headphones: on speakers it can howl").css_classes(["flat"]).build();
         let (rec_child, _) = icon_label("media-record-symbolic", "Record");
         let record = gtk::ToggleButton::builder().child(&rec_child).tooltip_text("Record your singing with the song (FLAC, in Music › Radiance Music › Karaoke)").css_classes(["flat"]).build();
-        for w in [key_button.upcast_ref::<gtk::Widget>(), transpose_box.upcast_ref(), tune_button.upcast_ref(), reverb_button.upcast_ref(), guide_button.upcast_ref(), level_button.upcast_ref(), record.upcast_ref()] {
+        for w in [key_button.upcast_ref::<gtk::Widget>(), transpose_box.upcast_ref(), tune_button.upcast_ref(), reverb_button.upcast_ref(), guide_button.upcast_ref(), level_button.upcast_ref(), hear.upcast_ref(), record.upcast_ref()] {
             bar.append(w);
         }
         page.append(&bar);
         page.set_vexpand(true);
 
-        let v = Rc::new(View { page: page.clone(), bar, states, title, now, next, lane, meter, banner, key_label, key_pop, tune_pop, semis_label, tune, strength, humanize, reverb, guide, level, record, split_note, split_button, split_ring });
+        let v = Rc::new(View { page: page.clone(), bar, states, title, now, next, lane, meter, banner, key_label, key_pop, tune_pop, semis_label, tune, strength, humanize, reverb, guide, level, hear, record, split_note, split_button, split_ring });
         VIEW.with(|x| *x.borrow_mut() = Some(v.clone()));
         self.fill_key_picker(&key_grid);
         // a short window: the page scrolls (as Now Playing does)
@@ -255,6 +258,20 @@ impl Ui {
                 }
             });
         }
+        let me = Rc::downgrade(self);
+        v.hear.connect_toggled(move |b| {
+            if let Some(me) = me.upgrade() {
+                if me.settings.borrow().mic.hear_myself == b.is_active() {
+                    return; // (it follows the settings: changed in Microphone)
+                }
+                {
+                    let mut s = me.settings.borrow_mut();
+                    s.mic.hear_myself = b.is_active();
+                    settings::save(&s);
+                }
+                me.sing_mic_changed(false);
+            }
+        });
         let me = Rc::downgrade(self);
         v.tune.connect_active_notify(move |_| {
             if let Some(me) = me.upgrade() {
@@ -489,6 +506,10 @@ impl Ui {
 
     /// Microphone settings changed while singing: `device`: the input, channel or output (the mic starts again).
     pub(super) fn sing_mic_changed(self: &Rc<Self>, device: bool) {
+        if let Some(v) = view() {
+            let on = self.settings.borrow().mic.hear_myself;
+            v.hear.set_active(on);
+        }
         if !NOW.with_borrow(|n| n.as_ref().is_some_and(|s| s.session.data.is_some() || s.session.has_mic())) {
             return;
         }

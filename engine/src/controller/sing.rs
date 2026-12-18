@@ -55,6 +55,8 @@ pub struct SingState {
     pub voice: VoiceSettings,
     /// The song's own singer, 0 to 1.
     pub guide_voice: f64,
+    /// Your voice is heard through the app.
+    pub hear_myself: bool,
     /// The last song's score, till it's closed (sing_card_seen).
     pub card: Option<SingCard>,
 }
@@ -152,6 +154,15 @@ impl Controller {
                 e.set_part("vocals", gain);
                 e.publish_sing();
             }
+        });
+    }
+
+    /// The bar's Hear Myself.
+    pub fn sing_hear_myself(&self, on: bool) {
+        self.post(move |e| {
+            let mut m = e.settings.borrow().mic.clone();
+            m.hear_myself = on;
+            e.set_mic(m);
         });
     }
 
@@ -594,6 +605,7 @@ impl Engine {
             note: s.note.borrow().clone(),
             voice: self.settings.borrow().mic.voice,
             guide_voice: s.guide_voice.get(),
+            hear_myself: self.settings.borrow().mic.hear_myself,
             card: s.card.borrow().clone(),
             ..Default::default()
         };
