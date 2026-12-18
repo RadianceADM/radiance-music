@@ -30,6 +30,8 @@ internal static class MicrophoneDialog
         var devices = new MicDevicesView(Array.Empty<MicDeviceView>(), Array.Empty<MicDeviceView>());
         var s = hub.Engine.MicSettings();
         var setting = true;
+        // nothing is kept until the device list is in (an empty list would save empty devices)
+        var loaded = false;
 
         Group("\uE720", "Your Mic");
         form.Children.Add(Says("The interface or mic you sing into. The M-Audio AIR's own driver (ASIO) gives the shortest delay."));
@@ -59,6 +61,7 @@ internal static class MicrophoneDialog
         Button test = null!;
         test = Pages.PageKit.IconButton("\uE768", "Test", async () =>
         {
+            if (!loaded) return;
             test.IsEnabled = false;
             testNote.Text = "Sing something…";
             try
@@ -70,7 +73,11 @@ internal static class MicrophoneDialog
             {
                 testNote.Text = e.v1;
             }
-            delay.Text = hub.Engine.MicDelay();
+            catch (Exception)
+            {
+                testNote.Text = "The test couldn't run. Try again.";
+            }
+            try { delay.Text = hub.Engine.MicDelay(); } catch (Exception) { }
             test.IsEnabled = true;
         });
         form.Children.Add(test);
@@ -89,12 +96,15 @@ internal static class MicrophoneDialog
             output.SelectedIndex = Array.FindIndex(devices.Outputs, d => d.Id == s.Output) + 1;
             Channels();
             channel.Value = Math.Min(s.Channel, channel.Maximum);
+            hear.IsOn = s.HearMyself;
+            phones.SelectedIndex = s.Headphones switch { null => 0, true => 1, _ => 2 };
+            nudge.Value = s.NudgeMs;
             setting = false;
         }
         void Channels() => channel.Maximum = input.SelectedIndex > 0 ? devices.Inputs[input.SelectedIndex - 1].Channels : 2;
         void Keep()
         {
-            if (setting) return;
+            if (setting || !loaded) return;
             // the one chosen is in the list even while it's unplugged: it stays chosen until another is picked
             var inId = input.SelectedIndex > 0 ? devices.Inputs[input.SelectedIndex - 1].Id : "";
             var outId = output.SelectedIndex > 0 ? devices.Outputs[output.SelectedIndex - 1].Id : "";
@@ -112,7 +122,9 @@ internal static class MicrophoneDialog
         channel.ValueChanged += (_, _) => Keep();
         nudge.ValueChanged += (_, _) => Keep();
         Fill();
-        input.IsEnabled = output.IsEnabled = channel.IsEnabled = false;
+        // live only once the device list is in
+        void Live(bool on) => input.IsEnabled = output.IsEnabled = channel.IsEnabled = hear.IsEnabled = phones.IsEnabled = nudge.IsEnabled = test.IsEnabled = on;
+        Live(false);
 
         var dialog = new ContentDialog
         {
@@ -125,10 +137,19 @@ internal static class MicrophoneDialog
         dialog.Resources["ContentDialogMaxWidth"] = 600.0;
         dialog.Opened += async (_, _) =>
         {
-            devices = await Task.Run(hub.Engine.MicDevices);
-            s = hub.Engine.MicSettings();
-            Fill();
-            input.IsEnabled = output.IsEnabled = channel.IsEnabled = true;
+            try
+            {
+                devices = await Task.Run(hub.Engine.MicDevices);
+                s = hub.Engine.MicSettings();
+                Fill();
+                loaded = true;
+                Live(true);
+            }
+            catch (Exception)
+            {
+                // the controls stay off: nothing is saved over what's kept
+                testNote.Text = "The microphones couldn't be listed. Close this and try again.";
+            }
         };
         await dialog.ShowAsync();
     }
