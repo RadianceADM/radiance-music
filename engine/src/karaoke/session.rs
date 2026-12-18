@@ -76,6 +76,24 @@ pub fn start_mic(s: MicSettings) -> Started {
     Started { output, mic: Mic::start(s, events, Some(tap)).map(|m| (m, rx)) }
 }
 
+/// The mic running, with its news, handed from one song's session to the next one's (the voice goes on).
+pub struct Carry {
+    mic: Mic,
+    events: Receiver<SingEvent>,
+    start: u32,
+    key: MicKey,
+    lost: bool,
+    howl: HowlState,
+    late: bool,
+}
+
+/// What a mic runs on: its input, channel and output. A change in any of them starts it again.
+pub type MicKey = (Option<String>, u8, Option<String>);
+
+pub fn mic_key(s: &MicSettings) -> MicKey {
+    (s.input.clone(), s.channel, s.output.clone())
+}
+
 pub struct Session {
     pub song: Track,
     /// Its key and guide, once found (a few seconds the first time).
@@ -88,6 +106,8 @@ pub struct Session {
     pub sung: VecDeque<(f64, Option<f32>)>,
     /// Your voice was heard in this song (a score is worth showing).
     pub sang: bool,
+    /// Its key and guide were looked for (found or not).
+    pub prepared: bool,
     /// Where the song was last.
     pub last_at: f64,
     howl: HowlState,
@@ -99,6 +119,8 @@ pub struct Session {
     events: Option<Receiver<SingEvent>>,
     /// This session's newest mic start (0: none yet).
     start: u32,
+    /// What the mic runs on.
+    mic_key: Option<MicKey>,
     recording: bool,
 }
 
@@ -112,6 +134,7 @@ impl Session {
             all_notes: false,
             sung: VecDeque::new(),
             sang: false,
+            prepared: false,
             last_at: 0.0,
             howl: HowlState::Quiet,
             lost: false,
@@ -121,6 +144,7 @@ impl Session {
             mic: None,
             events: None,
             start: 0,
+            mic_key: None,
             recording: false,
         }
     }
@@ -138,6 +162,7 @@ impl Session {
     pub fn starting(&mut self) -> u32 {
         self.mic = None;
         self.events = None;
+        self.mic_key = None;
         (self.lost, self.no_mic, self.late, self.howl) = (false, false, false, HowlState::Quiet);
         self.start = STARTS.fetch_add(1, Ordering::Relaxed) + 1;
         self.start
@@ -154,6 +179,7 @@ impl Session {
                 m.set_voice(self.voice(settings));
                 m.set_hear_myself(settings.hear_myself);
                 self.mic = Some(m);
+                self.mic_key = Some(mic_key(settings));
                 self.events = Some(events);
             }
             Err(e) => {
@@ -161,6 +187,35 @@ impl Session {
                 self.no_mic = true;
             }
         }
+        true
+    }
+
+    /// The mic and its news, to go on in the next song's session. None: it isn't running.
+    pub fn take_mic(&mut self) -> Option<Carry> {
+        let (mic, events) = (self.mic.take()?, self.events.take()?);
+        // what it said so far, but the pitches: the banner's state goes with it
+        for e in events.try_iter().collect::<Vec<_>>() {
+            if !matches!(e, SingEvent::Pitch(_)) {
+                self.heard(e, 0.0, true);
+            }
+        }
+        let key = self.mic_key.take()?;
+        Some(Carry { mic, events, start: self.start, key, lost: self.lost, howl: self.howl, late: self.late })
+    }
+
+    /// The running mic of the song before goes on in this one, if it runs on what `s` says (else it's let go and
+    /// false: the mic starts again). This song's key isn't known yet: the voice is tuned to nothing till it is.
+    pub fn adopt(&mut self, c: Carry, s: &MicSettings) -> bool {
+        if c.key != mic_key(s) {
+            return false;
+        }
+        self.start = c.start;
+        self.mic_key = Some(c.key);
+        self.mic = Some(c.mic);
+        self.events = Some(c.events);
+        self.changed(s);
+        (self.lost, self.howl) = (c.lost, c.howl);
+        self.late = self.late || c.late;
         true
     }
 

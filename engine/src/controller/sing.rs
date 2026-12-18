@@ -91,6 +91,8 @@ pub(super) struct Singing {
     /// The song whose stage (Unsplit, Splitting) this is.
     waiting: RefCell<Option<String>>,
     ticking: Cell<bool>,
+    /// The mic running from the song that ended to the one that starts (the voice never stops between them).
+    carry: RefCell<Option<session::Carry>>,
     said: Cell<Option<session::Say>>,
 }
 
@@ -175,17 +177,14 @@ impl Controller {
         });
     }
 
-    /// Microphone settings.
+    /// Microphone settings as kept (a snapshot: it never waits, and never falls back to the defaults).
     pub fn mic_settings(&self) -> MicSettings {
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.post(move |e| {
-            let _ = tx.send(e.settings.borrow().mic.clone());
-        });
-        rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default()
+        self.shared.view(|v| v.mic.clone())
     }
 
     /// Microphone settings changed: kept, and a running Sing takes them at once.
     pub fn set_mic_settings(&self, m: MicSettings) {
+        self.shared.view(|v| v.mic = m.clone());
         self.post(move |e| e.set_mic(m));
     }
 
@@ -267,7 +266,7 @@ impl Engine {
             self.singing.stage.set(SingStage::Asking);
             self.publish_sing();
         } else {
-            self.sing_begin(&t);
+            self.sing_begin(&t, true);
         }
         if !self.singing.ticking.replace(true) {
             let me = Rc::downgrade(self);
@@ -293,18 +292,30 @@ impl Engine {
             s.mic.hear_myself = headphones;
             settings::save(&s);
         }
+        self.share_mic();
         match self.current.borrow().clone() {
-            Some(t) => self.sing_begin(&t),
+            Some(t) => self.sing_begin(&t, true),
             None => self.sing_close(),
         }
     }
 
     /// Sing for `t`: split first if it must be, else its key and guide, the mic, the guide voice down.
-    fn sing_begin(self: &Rc<Self>, t: &Track) {
+    /// `auto`: a song not split yet is split by itself when it can be (a tap on Sing, or a song that plays);
+    /// not for a song passed by while nothing plays.
+    fn sing_begin(self: &Rc<Self>, t: &Track, auto: bool) {
         let Some(vocals) = split::ready_part(t, "vocals") else {
+            self.singing.carry.replace(None);
             self.singing.waiting.replace(Some(t.key()));
             self.singing.note.replace(String::new());
-            let busy = self.splitting(t);
+            let mut busy = self.splitting(t);
+            if !busy && auto {
+                if self.can_split_two() {
+                    self.split_by_hand(&t.key(), true);
+                    busy = true;
+                } else {
+                    self.singing.note.replace(CANT_SPLIT.into());
+                }
+            }
             if busy {
                 self.singing.note.replace(SPLITTING.into());
             }
@@ -314,7 +325,12 @@ impl Engine {
         };
         self.singing.waiting.replace(None);
         self.singing.stage.set(SingStage::Singing);
-        self.singing.session.replace(Some(Session::new(t.clone())));
+        let mut now = Session::new(t.clone());
+        // the mic of the song before goes on, if its settings are the same (the key of the voice follows when found)
+        if let Some(c) = self.singing.carry.take() {
+            now.adopt(c, &self.settings.borrow().mic);
+        }
+        self.singing.session.replace(Some(now));
         // the guide voice starts off (the singer's part is yours); the next songs keep it where it's put
         if self.singing.vocals_before.get().is_none() {
             self.singing.vocals_before.set(Some(self.part_gains.borrow().get("vocals").copied().unwrap_or(1.0)));
@@ -336,7 +352,8 @@ impl Engine {
                 {
                     let mut now = e.singing.session.borrow_mut();
                     // (Sing closed, another song, or this one prepared already)
-                    let Some(s) = now.as_mut().filter(|s| s.song.key() == key && !s.has_mic()) else { return };
+                    let Some(s) = now.as_mut().filter(|s| s.song.key() == key && !s.prepared) else { return };
+                    s.prepared = true;
                     match found {
                         Ok(mut data) => {
                             if let Some(d) = s.data.take().filter(|d| d.fixed) {
@@ -352,8 +369,16 @@ impl Engine {
                         }
                     }
                 }
+                // a mic that goes on from the song before takes this song's key now; else it starts
+                let going = {
+                    let m = e.settings.borrow().mic.clone();
+                    let mut now = e.singing.session.borrow_mut();
+                    now.as_mut().filter(|s| s.has_mic()).map(|s| s.changed(&m)).is_some()
+                };
                 e.publish_sing();
-                e.sing_mic();
+                if !going {
+                    e.sing_mic();
+                }
             },
         );
     }
@@ -405,6 +430,12 @@ impl Engine {
         self.publish_sing();
     }
 
+    /// The apps' snapshot of Microphone settings follows the kept ones.
+    fn share_mic(&self) {
+        let m = self.settings.borrow().mic.clone();
+        self.shared.view(|v| v.mic = m);
+    }
+
     fn set_mic(self: &Rc<Self>, m: MicSettings) {
         let device = {
             let mut s = self.settings.borrow_mut();
@@ -413,6 +444,7 @@ impl Engine {
             settings::save(&s);
             device
         };
+        self.share_mic();
         // (a session still finding its key starts its mic when it's found)
         let going = self.singing.session.borrow().as_ref().is_some_and(|s| s.mic_asked());
         if device && going {
@@ -461,7 +493,7 @@ impl Engine {
     }
 
     pub(super) fn sing_close(self: &Rc<Self>) {
-        self.sing_stop();
+        self.sing_stop(false);
         self.singing.stage.set(SingStage::Closed);
         self.singing.waiting.replace(None);
         if let Some(vocals) = self.singing.vocals_before.take() {
@@ -471,10 +503,17 @@ impl Engine {
         self.publish_sing();
     }
 
-    /// Ends this song's singing: the mic and a recording stop; sung to its end, it gets its score card.
-    fn sing_stop(&self) {
-        let Some(mut s) = self.singing.session.borrow_mut().take() else { return };
+    /// Ends this song's singing: a recording stops (and the mic, unless `keep_mic`: the next song's Sing takes
+    /// it over); sung to its end, it gets its score card.
+    fn sing_stop(&self, keep_mic: bool) {
+        let Some(mut s) = self.singing.session.borrow_mut().take() else {
+            if !keep_mic {
+                self.singing.carry.replace(None);
+            }
+            return;
+        };
         self.recording_kept(s.stop_recording());
+        self.singing.carry.replace(if keep_mic { s.take_mic() } else { None });
         if s.sang && s.sung_through() {
             let (score, best, new_best) = session::scored(&s.song.key(), s.score());
             self.singing.card.replace(Some(SingCard { title: s.song.title.clone(), score, best, new_best }));
@@ -496,9 +535,10 @@ impl Engine {
                 // the end: nothing plays any more (no place, or at its length)
                 let ended = !playing && last > 0.0 && at.is_none_or(|at| length.is_some_and(|l| at >= l - 0.5));
                 if moved || over || ended || cur.is_none() {
-                    self.sing_stop();
-                    if let Some(t) = cur.filter(|t| !t.video && (moved || over)) {
-                        self.sing_begin(&t);
+                    let next = cur.filter(|t| !t.video && (moved || over));
+                    self.sing_stop(next.is_some());
+                    if let Some(t) = next {
+                        self.sing_begin(&t, playing);
                     }
                     self.publish_sing();
                 } else if let Some(at) = at {
@@ -511,7 +551,7 @@ impl Engine {
             // the song is over: the next one played is sung
             (None, SingStage::Singing) => {
                 if let Some(t) = cur.filter(|t| playing && !t.video) {
-                    self.sing_begin(&t);
+                    self.sing_begin(&t, true);
                 }
             }
             // not split yet: another song came, or its parts landed
@@ -519,7 +559,7 @@ impl Engine {
                 let Some(t) = cur.filter(|t| !t.video) else { return };
                 let same = self.singing.waiting.borrow().as_deref() == Some(t.key().as_str());
                 if !same || split::ready_part(&t, "vocals").is_some() {
-                    self.sing_begin(&t);
+                    self.sing_begin(&t, playing);
                 } else if stage == SingStage::Splitting && !self.splitting(&t) {
                     self.singing.note.replace("The song couldn't be split. Try again.".into());
                     self.singing.stage.set(SingStage::Unsplit);

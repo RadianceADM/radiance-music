@@ -237,3 +237,48 @@ fn a_recording_keeps_the_song_and_the_voice() {
     assert!(len > 20_000, "{len} bytes");
     assert_eq!(radiance_engine::karaoke::record::stop_recording(), None);
 }
+
+fn a_song(id: &str) -> radiance_engine::track::Track {
+    radiance_engine::track::Track { source: radiance_engine::track::Source::YouTube, id: id.into(), title: id.into(), artist: "Ana".into(), album: String::new(), seconds: 120, art: String::new(), format: String::new(), file: None, video: false, genres: None }
+}
+
+#[test]
+fn the_mic_goes_on_from_one_song_to_the_next() {
+    use radiance_engine::karaoke::session::{start_mic, Session};
+    let _g = setup();
+    let s = tone_mic(220, None);
+    let mut a = Session::new(a_song("carry-a"));
+    let n = a.starting();
+    assert!(a.started(n, start_mic(s.clone()), &s));
+    assert!(a.has_mic());
+    std::thread::sleep(Duration::from_millis(300));
+    let carry = a.take_mic().expect("a running mic is handed on");
+    assert!(!a.has_mic());
+    drop(a); // the song before ends: its session goes
+    let mut b = Session::new(a_song("carry-b"));
+    assert!(b.adopt(carry, &s));
+    assert!(b.has_mic() && b.mic_asked());
+    // still the old song's key isn't used: nothing is tuned to it
+    assert_eq!(b.voice(&s).scale, radiance_core::karaoke::key::Scale::Chromatic);
+    // the voice keeps coming, into the new song's line
+    std::thread::sleep(Duration::from_millis(700));
+    b.tick(1.0, &s);
+    assert!(b.sung.iter().any(|(_, m)| m.is_some()), "{:?}", b.sung.len());
+    // the old song's pitches aren't in the new one (they're before its time): only what came since
+    assert!(b.take_mic().is_some());
+}
+
+#[test]
+fn a_mic_on_other_devices_isnt_carried() {
+    use radiance_engine::karaoke::session::{start_mic, Session};
+    let _g = setup();
+    let s = tone_mic(220, None);
+    let mut a = Session::new(a_song("carry-c"));
+    let n = a.starting();
+    assert!(a.started(n, start_mic(s.clone()), &s));
+    let carry = a.take_mic().unwrap();
+    let other = MicSettings { channel: 1, ..s.clone() };
+    let mut b = Session::new(a_song("carry-d"));
+    assert!(!b.adopt(carry, &other), "another channel: the mic starts again");
+    assert!(!b.has_mic() && !b.mic_asked());
+}

@@ -3356,6 +3356,25 @@ fn tone_mic(c: &Controller) {
     c.set_mic_settings(m);
 }
 
+/// The saved microphone settings are read from a snapshot: never a wait that ends in the defaults (which the apps
+/// would write back over what was saved).
+#[test]
+fn microphone_settings_never_fall_back_to_the_defaults() {
+    let _l = setup();
+    let (heard, _rx) = listener();
+    let c = Controller::start(heard, Arc::new(Fake::default())).unwrap();
+    let mut m = c.mic_settings();
+    m.nudge_ms = 40;
+    m.output = Some("wasapi:Speakers (Realtek)".into());
+    c.set_mic_settings(m.clone());
+    assert_eq!(c.mic_settings(), m);
+    c.quit();
+    // the engine is gone: the last settings still, and at once
+    let t = Instant::now();
+    assert_eq!(c.mic_settings(), m);
+    assert!(t.elapsed() < Duration::from_millis(500), "it waited {:?}", t.elapsed());
+}
+
 #[test]
 fn sing_needs_a_song_first() {
     let _l = setup();
@@ -3387,11 +3406,11 @@ fn sing_asks_splits_and_starts_by_itself() {
     c.sing_open();
     assert!(until(2.0, || c.sing().stage == SingStage::Asking), "{:?}", c.sing());
     c.sing_listen_on(false);
-    assert!(until(2.0, || c.sing().stage == SingStage::Unsplit), "{:?}", c.sing());
+    // the first Sing splits by itself: no Split and Sing to tap
+    assert!(until(2.0, || c.sing().stage == SingStage::Splitting), "{:?}", c.sing());
     let m = c.mic_settings();
     assert_eq!((m.headphones, m.hear_myself), (Some(false), false), "on speakers the voice isn't sent back out");
-    c.sing_split();
-    assert!(until(2.0, || c.sing().stage == SingStage::Splitting), "{:?}", c.sing());
+    assert_eq!(started(&fake), vec![(t.id.clone(), true)]);
     assert!(until(10.0, || c.sing().stage == SingStage::Singing), "it didn't start by itself: {:?}", c.sing());
     assert!(until(4.0, || gain(&c, "vocals") == 0.0), "the singer is still there: {:?}", c.now().mix.parts);
     assert!(until(20.0, || c.sing().key.is_some()), "no key: {:?}", c.sing());
@@ -3402,6 +3421,35 @@ fn sing_asks_splits_and_starts_by_itself() {
     c.sing_close();
     assert!(until(2.0, || c.sing().stage == SingStage::Closed && gain(&c, "vocals") == 1.0), "{:?} {:?}", c.sing(), c.now().mix.parts);
     assert!(!c.sing().live && c.sing_frame().level == 0.0, "the mic is still on");
+    c.quit();
+}
+
+/// A split that fails goes back to Split and Sing with its message, and isn't tried again by itself.
+#[test]
+fn sing_does_not_retry_a_failed_split_by_itself() {
+    let _l = setup();
+    let t = wav("sing-fails", 20.0);
+    let (c, fake, _rx, list) = with_list("sing fails", vec![t.clone()]);
+    fake.split_fails.lock().unwrap().insert(t.id.clone());
+    *fake.split_wait.lock().unwrap() = Duration::from_millis(800);
+    let mut m = c.mic_settings();
+    m.headphones = Some(true);
+    c.set_mic_settings(m);
+    tone_mic(&c);
+    c.play_from(list, 0, &t.key());
+    assert!(until(4.0, || c.now().playing), "never got going");
+    c.sing_open();
+    assert!(until(3.0, || c.sing().stage == SingStage::Splitting), "{:?}", c.sing());
+    assert!(until(8.0, || c.sing().stage == SingStage::Unsplit), "{:?}", c.sing());
+    assert!(c.sing().note.contains("couldn't be split"), "{:?}", c.sing().note);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(c.sing().stage, SingStage::Unsplit);
+    assert_eq!(started(&fake).len(), 1, "it tried again by itself");
+    // the button is for trying again
+    c.sing_split();
+    assert!(until(2.0, || c.sing().stage == SingStage::Splitting), "{:?}", c.sing());
+    assert!(until(5.0, || started(&fake).len() == 2));
+    c.sing_close();
     c.quit();
 }
 

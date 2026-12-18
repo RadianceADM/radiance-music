@@ -476,6 +476,8 @@ struct View {
     server_pages: HashMap<String, ServerPage>,
     sing: SingState,
     sing_frame: SingFrame,
+    /// Microphone settings as last kept (read by the apps without waiting for the engine).
+    mic: crate::karaoke::mic::MicSettings,
 }
 
 /// Between the app's threads and the engine's.
@@ -600,6 +602,7 @@ impl Controller {
                 server_pages: HashMap::new(),
                 sing: SingState::default(),
                 sing_frame: SingFrame::default(),
+                mic: settings::load().mic,
             }),
             liked_q: Mutex::new(String::new()),
         });
