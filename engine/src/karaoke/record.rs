@@ -16,6 +16,22 @@ use gst::prelude::*;
 
 use crate::track::Track;
 
+/// The most characters of the artist, and of the title, in a file's name.
+const NAME_PART: usize = 80;
+
+/// `path`, or with " (2)", " (3)"… before its extension while a file is there already.
+pub fn free_name(path: &Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (2..)
+        .map(|n| path.with_file_name(format!("{stem} ({n}){ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
 /// The recording's file for `song`, sung at `when` (local time), in `music`'s Karaoke folder.
 pub fn file_for(music: &Path, song: &Track, when: &gst::glib::DateTime) -> PathBuf {
     let clean = |t: &str| {
@@ -27,7 +43,10 @@ pub fn file_for(music: &Path, song: &Track, when: &gst::glib::DateTime) -> PathB
                 out.push(c);
             }
         }
-        out.split_whitespace().collect::<Vec<_>>().join(" ")
+        let words = out.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Windows paths are short, and a name can't end in a dot or a space
+        let short: String = words.chars().take(NAME_PART).collect();
+        short.trim_end_matches(['.', ' ']).to_string()
     };
     let stamp = when.format("%Y-%m-%d %H.%M").map(|s| s.to_string()).unwrap_or_default();
     music.join("Karaoke").join(format!("{} - {} {stamp}.flac", clean(&song.artist), clean(&song.title)))
@@ -154,7 +173,19 @@ impl Recording {
         }
         self.written += frames;
         if src.push_buffer(buf).is_err() {
-            self.failed = Some("the recording couldn't be written".into());
+            self.failed = Some(self.bus_error().unwrap_or_else(|| "the recording couldn't be written".into()));
+        } else if let Some(e) = self.bus_error() {
+            self.failed = Some(e);
+        }
+    }
+
+    /// An error the writer's pipeline has posted (a file that can't be opened or written), if any.
+    fn bus_error(&self) -> Option<String> {
+        let bus = self.writer.as_ref()?.0.bus()?;
+        let msg = bus.pop_filtered(&[gst::MessageType::Error])?;
+        match msg.view() {
+            gst::MessageView::Error(e) => Some(format!("the recording couldn't be written: {}", e.error())),
+            _ => None,
         }
     }
 
@@ -169,11 +200,13 @@ impl Recording {
         }
         let Some((p, src, _)) = self.writer.take() else { return Err("nothing was recorded".into()) };
         let _ = src.end_of_stream();
-        if let Some(bus) = p.bus() {
-            bus.timed_pop_filtered(gst::ClockTime::from_seconds(10), &[gst::MessageType::Eos, gst::MessageType::Error]);
-        }
+        let ended = p.bus().and_then(|bus| bus.timed_pop_filtered(gst::ClockTime::from_seconds(10), &[gst::MessageType::Eos, gst::MessageType::Error]));
         let _ = p.set_state(gst::State::Null);
-        Ok(self.path)
+        match ended.as_ref().map(|m| m.view()) {
+            Some(gst::MessageView::Error(e)) => Err(format!("the recording couldn't be written: {}", e.error())),
+            Some(_) => Ok(self.path),
+            None => Err("the recording didn't finish".into()),
+        }
     }
 }
 
@@ -210,7 +243,7 @@ fn rounded_off(x: f32) -> f32 {
 pub fn start_recording(song: &Track) -> Result<PathBuf, String> {
     stop_recording();
     let when = gst::glib::DateTime::now_local().map_err(|e| e.to_string())?;
-    let path = file_for(&crate::library::music_dir(), song, &when);
+    let path = free_name(&file_for(&crate::library::music_dir(), song, &when));
     // the voice for a moment of the song: the measured mic → ear delay, and the singer's own nudge
     let nudge = crate::settings::load().mic.nudge_ms as f64;
     let delay_ms = (super::mic::measured_delay_ms().unwrap_or(0.0) as f64 + nudge).max(0.0);
@@ -220,11 +253,16 @@ pub fn start_recording(song: &Track) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Stops the recording; its file, when there was one and it was written.
-pub fn stop_recording() -> Option<PathBuf> {
+/// Stops the recording; its file, or why it's broken. None: there was none.
+pub fn end_recording() -> Option<Result<PathBuf, String>> {
     ON.store(false, Ordering::Relaxed);
     let r = RECORDING.lock().unwrap().take()?;
-    r.finish().map_err(|e| crate::log::note(&format!("sing recording: {e}"))).ok()
+    Some(r.finish().inspect_err(|e| crate::log::note(&format!("sing recording: {e}"))))
+}
+
+/// Stops the recording; its file, when there was one and it was written.
+pub fn stop_recording() -> Option<PathBuf> {
+    end_recording()?.ok()
 }
 
 /// A recording is going.
@@ -340,6 +378,49 @@ mod tests {
         // rounded off, not cut flat: no run of samples at the very top
         let flat = out.windows(4).filter(|w| w.iter().all(|s| s[0].abs() >= 0.999)).count();
         assert_eq!(flat, 0);
+    }
+
+    #[test]
+    fn a_broken_file_is_an_error_not_a_recording() {
+        gst::init().unwrap();
+        let dir = std::env::temp_dir().join(format!("radiance-record-broken-{}", std::process::id()));
+        // a folder where the file should go: it can't be opened
+        let f = dir.join("broken.flac");
+        std::fs::create_dir_all(&f).unwrap();
+        let mut r = Recording::create(&f, Duration::ZERO).unwrap();
+        let t0 = Instant::now();
+        for b in 0..20 {
+            let at = t0 + Duration::from_millis(10 * b);
+            r.push_voice(at, &[0.1; 480]);
+            r.push_music(at, 48_000, 2, &[0.1; 960]);
+        }
+        assert!(r.finish().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_in_the_same_minute_keep_both() {
+        let dir = std::env::temp_dir().join(format!("radiance-record-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("Ana - Bituin 2026-12-17 21.05.flac");
+        assert_eq!(free_name(&f), f);
+        std::fs::write(&f, b"x").unwrap();
+        let second = dir.join("Ana - Bituin 2026-12-17 21.05 (2).flac");
+        assert_eq!(free_name(&f), second);
+        std::fs::write(&second, b"x").unwrap();
+        assert_eq!(free_name(&f), dir.join("Ana - Bituin 2026-12-17 21.05 (3).flac"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_are_safe_for_windows() {
+        let mut song = Track { source: crate::track::Source::YouTube, id: "x".into(), title: "Hay...".into(), artist: "Ana ".into(), album: String::new(), seconds: 200, art: String::new(), format: String::new(), file: None, video: false, genres: None };
+        let when = gst::glib::DateTime::from_local(2026, 12, 17, 21, 5, 0.0).unwrap();
+        assert_eq!(file_for(Path::new("/m"), &song, &when), Path::new("/m/Karaoke/Ana - Hay 2026-12-17 21.05.flac"));
+        song.title = "Pag-ibig. ".repeat(60);
+        let name = file_for(Path::new("/m"), &song, &when).file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.chars().count() < 120, "{name}");
+        assert!(!name.contains(". -") && !name.contains(" . "), "{name}");
     }
 
     #[test]

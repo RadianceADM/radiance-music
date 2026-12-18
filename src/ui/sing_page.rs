@@ -581,9 +581,15 @@ impl Ui {
         }
     }
 
-    fn recording_kept(&self, file: Option<std::path::PathBuf>) {
-        if let Some(name) = file.as_ref().and_then(|p| p.file_name()) {
-            self.toast(&format!("Recording kept: {}", name.to_string_lossy()));
+    fn recording_kept(&self, done: Option<Result<std::path::PathBuf, String>>) {
+        match done {
+            Some(Ok(file)) => {
+                if let Some(name) = file.file_name() {
+                    self.toast(&format!("Recording kept: {}", name.to_string_lossy()));
+                }
+            }
+            Some(Err(e)) => self.toast(&format!("The recording failed: {e}")),
+            None => {}
         }
     }
 

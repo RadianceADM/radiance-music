@@ -315,15 +315,17 @@ impl Session {
         Ok(())
     }
 
-    /// The recording's end: kept in the list with the score so far. Its file.
-    pub fn stop_recording(&mut self) -> Option<PathBuf> {
+    /// The recording's end: kept in the list with the score so far (its file), or why it's broken (not listed).
+    pub fn stop_recording(&mut self) -> Option<Result<PathBuf, String>> {
         if !std::mem::take(&mut self.recording) {
             return None;
         }
-        let path = record::stop_recording()?;
-        let at = gst::glib::DateTime::now_utc().map(|d| d.to_unix()).unwrap_or(0);
-        crate::db::add_sing_recording(&crate::db::SingRecording { file: path.display().to_string(), key: self.song.key(), at, score: self.score() });
-        Some(path)
+        let done = record::end_recording()?;
+        if let Ok(path) = &done {
+            let at = gst::glib::DateTime::now_utc().map(|d| d.to_unix()).unwrap_or(0);
+            crate::db::add_sing_recording(&crate::db::SingRecording { file: path.display().to_string(), key: self.song.key(), at, score: self.score() });
+        }
+        Some(done)
     }
 }
 
