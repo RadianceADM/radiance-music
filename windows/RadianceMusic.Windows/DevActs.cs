@@ -53,6 +53,9 @@ internal static class DevActs
             "fullscreen" => Fullscreen(window),
             "next" => Do(() => App.Hub.Engine.Skip(1)),
             "mixer-open" => window.Bar?.OpenMixer() == true,
+            // Sing (#1758): sing:key|tune|mic|up|record|split|headphones|log on its page; recordings: the list
+            "sing" => window.Page is Pages.SingPage sing && sing.Act(arg),
+            "recordings" => window.Content?.XamlRoot is { } krx && Do(() => _ = Dialogs.RecordingsDialog.Show(App.Hub, krx)),
             "splitting" => window.Content?.XamlRoot is { } sx && Do(() => _ = Dialogs.SplittingDialog.Open(App.Hub, sx)),
             "voice" => arg switch { "song" => Native.VoiceMode.Song, "novocals" => Native.VoiceMode.NoVocals, "vocals" => Native.VoiceMode.VocalsOnly, _ => (Native.VoiceMode?)null } is { } vm && Do(() => App.Hub.Engine.SetVoice(vm)),
             "transition" => arg switch { "crossfade" => Native.TransitionMode.Crossfade, "dj" => Native.TransitionMode.DjMix, "off" => Native.TransitionMode.Off, _ => (Native.TransitionMode?)null } is { } tm && Do(() => App.Hub.Engine.SetTransition(tm)),

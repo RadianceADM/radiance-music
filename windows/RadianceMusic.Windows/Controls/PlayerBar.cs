@@ -45,7 +45,7 @@ internal sealed class PlayerBar : Grid
     private readonly Border qualityPill = new() { CornerRadius = new CornerRadius(12), Padding = new Thickness(8, 2, 8, 2), VerticalAlignment = VerticalAlignment.Center, MaxWidth = BarFit.Pill, Visibility = Visibility.Collapsed };
     private readonly TextBlock qualityText = new() { Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"], TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap };
     private bool pillRoom;
-    private readonly Button mixerButton;
+    private readonly Button mixerButton, singButton;
     private readonly Flyout mixerPopup;
     private bool setting;
     private string artFor = "";
@@ -150,6 +150,7 @@ internal sealed class PlayerBar : Grid
         mixerPopup.Opened += (_, _) => mixer.Shown(true);
         mixerPopup.Closed += (_, _) => mixer.Shown(false);
         mixerButton = Round(new FontIcon { Glyph = "\uE9E9", FontSize = 15 }, "Mixer: the song's parts, No vocals, Low cut, High cut, Reverb", () => mixerPopup.ShowAt(mixerButton));
+        singButton = Round(new FontIcon { Glyph = "\uE720", FontSize = 15 }, "Sing: karaoke with your own mic", () => App.Window?.Show("sing"));
         var lyricsButton = Round(new FontIcon { Glyph = "\uE8D2", FontSize = 15 }, "Lyrics", () => App.Window?.ToggleSide("lyrics"));
         var queueButton = Round(new FontIcon { Glyph = "\uE8FD", FontSize = 15 }, "Queue: what plays next", () => App.Window?.ToggleSide("queue"));
         var end = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
@@ -160,6 +161,7 @@ internal sealed class PlayerBar : Grid
         end.Children.Add(volume);
         end.Children.Add(qualityPill);
         end.Children.Add(mixerButton);
+        end.Children.Add(singButton);
         end.Children.Add(lyricsButton);
         end.Children.Add(queueButton);
         SetColumn(end, 2);
@@ -268,7 +270,10 @@ internal sealed class PlayerBar : Grid
         volume.Visibility = slider > 0 ? Visibility.Visible : Visibility.Collapsed;
         var phone = width < Phone ? Visibility.Collapsed : Visibility.Visible;
         foreach (var e in new UIElement[] { shuffle, repeat, mute, byline, at, length }) e.Visibility = phone;
-        pillRoom = BarFit.Quality(width - Padding.Left - Padding.Right - 2 * ColumnSpacing);
+        var inner = width - Padding.Left - Padding.Right - 2 * ColumnSpacing;
+        singButton.Visibility = BarFit.Sing(inner) ? Visibility.Visible : Visibility.Collapsed;
+        pillRoom = BarFit.Quality(inner);
+        if (pillRoom) qualityPill.MaxWidth = BarFit.PillWidth(inner);
         ShowQuality();
     }
 
@@ -293,7 +298,7 @@ internal sealed class PlayerBar : Grid
         var song = now.Song;
         title.Text = song?.Title ?? "Nothing playing";
         ShowQuality();
-        foreach (var c in new Control[] { play, previous, bar, heart, mixerButton }) c.IsEnabled = song != null;
+        foreach (var c in new Control[] { play, previous, bar, heart, mixerButton, singButton }) c.IsEnabled = song != null;
         heartIcon.Glyph = now.Liked ? "\uEB52" : "\uEB51";
         heartIcon.Foreground = now.Liked ? (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"] : (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
         ToolTipService.SetToolTip(heart, now.Liked ? "Liked. Click to remove from Liked" : "Like: saves the song");
