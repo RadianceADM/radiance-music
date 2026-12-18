@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod sing;
+
 use radiance_core::library::{counts_text, row_subtitle, Saved};
 use radiance_core::menu;
 

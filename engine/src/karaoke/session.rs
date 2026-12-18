@@ -33,11 +33,6 @@ pub fn level() -> f32 {
     f32::from_bits(LEVEL.load(Ordering::Relaxed))
 }
 
-/// The meter held at a level (screenshots, with no mic).
-pub fn hold_level(x: f32) {
-    LEVEL.store(x.to_bits(), Ordering::Relaxed);
-}
-
 /// What Sing says in its banner, the most pressing first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Say {
@@ -363,6 +358,36 @@ pub fn lane_range(lane: &[GuideNote]) -> (f32, f32) {
 /// `m` in the octave nearest `near`.
 fn folded(m: f32, near: f32) -> f32 {
     m + 12.0 * ((near - m) / 12.0).round()
+}
+
+/// Screenshots: a made-up moment (12.2 s) of a song being sung, no mic. `state`: singing, howl, lost or late.
+pub fn sample(song: Track, state: &str) -> (Session, Vec<radiance_core::sing::SungLine>) {
+    use crate::lyrics::{Line, Word};
+    let line = |s: f64, e: f64, text: &str| {
+        let words = text.split(' ').enumerate().map(|(i, w)| Word { start: s + i as f64 * 0.45, end: s + i as f64 * 0.45 + 0.4, text: w.into() }).collect();
+        Line { start: s, end: e, text: text.into(), words, singer: None }
+    };
+    let lines = radiance_core::sing::prepare(vec![line(10.0, 13.5, "Sa ilalim ng mga bituin"), line(13.6, 17.0, "Ikaw ang aking hiling"), line(17.2, 20.5, "Kahit malayo ka man")]);
+    let note = |start: f64, end: f64, midi: f32| GuideNote { start, end, midi };
+    let guide = vec![note(10.0, 10.9, 64.0), note(11.0, 11.8, 67.0), note(11.9, 13.3, 69.0), note(13.6, 14.6, 67.0), note(14.7, 16.8, 64.0)];
+    let at = 12.2;
+    let mut s = Session::new(song);
+    s.ready(SongForSing { key: Key { root: 9, minor: true }, fixed: false, guide: guide.clone() });
+    s.last_at = at;
+    let mut x = 9.5;
+    while x <= at {
+        let m = guide.iter().find(|n| x >= n.start && x < n.end).map(|n| n.midi + 0.25 * (x as f32 * 11.0).sin());
+        s.heard(SingEvent::Pitch(m), x, true);
+        x += 0.02;
+    }
+    match state {
+        "howl" => s.heard(SingEvent::Howl(HowlState::Notching { hz: 1000.0 }), at, true),
+        "lost" => s.heard(SingEvent::MicLost, at, true),
+        "late" => s.heard(SingEvent::Delay(45.0), at, true),
+        _ => {}
+    }
+    LEVEL.store(0.55f32.to_bits(), Ordering::Relaxed);
+    (s, lines)
 }
 
 #[cfg(test)]

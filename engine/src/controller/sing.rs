@@ -187,6 +187,17 @@ impl Controller {
         self.post(move |e| e.set_mic(m));
     }
 
+    /// Five seconds of your own voice, as Sing would sound (waits for it: not on the window's thread).
+    pub fn test_mic(&self) -> Result<(), String> {
+        if self.sing().stage != SingStage::Closed {
+            return Err("Sing has the mic now: you hear yourself already".into());
+        }
+        let m = crate::karaoke::mic::Mic::start(self.mic_settings(), Arc::new(|_| {}), None).map_err(|e| format!("The mic didn't start: {e}"))?;
+        std::thread::sleep(Duration::from_secs(5));
+        drop(m);
+        Ok(())
+    }
+
     /// Karaoke Recordings, newest first.
     pub fn sing_recordings(&self) -> Vec<crate::db::SingRecording> {
         crate::db::sing_recordings()
@@ -205,7 +216,37 @@ impl Controller {
 }
 
 impl Engine {
+    /// Screenshots (RADIANCE_SHOT_SING): Sing in a state, at a made-up moment.
+    fn shot_sing(&self, state: &str) {
+        let song = self.current.borrow().clone().unwrap_or_else(|| Track { source: Source::YouTube, id: "shot".into(), title: "Bituin sa Gabi".into(), artist: "Ana Reyes".into(), album: String::new(), seconds: 214, art: String::new(), format: String::new(), file: None, video: false, genres: None });
+        self.singing.stage.set(match state {
+            "asking" => SingStage::Asking,
+            "unsplit" => SingStage::Unsplit,
+            "splitting" => SingStage::Splitting,
+            _ => SingStage::Singing,
+        });
+        if state == "splitting" {
+            self.singing.note.replace(SPLITTING.into());
+        }
+        if self.singing.stage.get() == SingStage::Singing {
+            let (s, lines) = session::sample(song.clone(), state);
+            let at = s.last_at;
+            self.singing.session.replace(Some(s));
+            self.shared.view(|v| v.lyrics = LyricsState::Lines(lines));
+            self.shared.tell(Change::Lyrics);
+            self.sing_show(Some(at), false);
+        }
+        if state == "score" {
+            self.singing.card.replace(Some(SingCard { title: song.title, score: 87, best: 87, new_best: true }));
+        }
+        self.publish_sing();
+    }
+
     fn sing_open(self: &Rc<Self>) {
+        if let Ok(state) = std::env::var("RADIANCE_SHOT_SING") {
+            self.shot_sing(&state);
+            return;
+        }
         let Some(t) = self.current.borrow().clone() else {
             self.toast("Play a song first, then tap Sing".into());
             return;
@@ -478,6 +519,15 @@ impl Engine {
                 }
             }
         }
+        self.sing_show(at, playing);
+        let say = self.singing.session.borrow().as_ref().and_then(|s| s.say());
+        if self.singing.said.replace(say) != say {
+            self.publish_sing();
+        }
+    }
+
+    /// The lane and the meter for the app to draw.
+    fn sing_show(&self, at: Option<f64>, playing: bool) {
         let frame = self.singing.session.borrow().as_ref().map(|s| {
             let at = at.unwrap_or(s.last_at);
             let (from, to) = (at - LANE_BEFORE, at + LANE_AFTER);
@@ -486,10 +536,6 @@ impl Engine {
             SingFrame { at, playing, level: session::level(), score: s.score(), line: s.line(from, to), lane, low, high }
         });
         self.shared.view(|v| v.sing_frame = frame.unwrap_or_default());
-        let say = self.singing.session.borrow().as_ref().and_then(|s| s.say());
-        if self.singing.said.replace(say) != say {
-            self.publish_sing();
-        }
     }
 
     fn publish_sing(&self) {

@@ -4,11 +4,8 @@
 //! yet is split first (a few seconds), then Sing starts by itself; the song's end shows the score.
 
 use super::*;
-use radiance_core::karaoke::guide::GuideNote;
-use radiance_core::karaoke::howl::HowlState;
 use radiance_core::karaoke::key::{Key, Scale, NOTE_NAMES};
 use radiance_core::sing::SungLine;
-use radiance_engine::karaoke::mic::SingEvent;
 use radiance_engine::karaoke::session::{self, Say, Session, LANE_AFTER, LANE_BEFORE};
 use radiance_engine::karaoke::{self as karaoke, SongForSing};
 
@@ -784,29 +781,9 @@ impl Ui {
         }
         v.states.set_visible_child_name("singing");
         v.bar.set_visible(true);
-        let line = |s: f64, e: f64, text: &str| {
-            let words: Vec<lyrics::Word> = text.split(' ').enumerate().map(|(i, w)| lyrics::Word { start: s + i as f64 * 0.45, end: s + i as f64 * 0.45 + 0.4, text: w.into() }).collect();
-            lyrics::Line { start: s, end: e, text: text.into(), words, singer: None }
-        };
-        let lines = radiance_core::sing::prepare(vec![line(10.0, 13.5, "Sa ilalim ng mga bituin"), line(13.6, 17.0, "Ikaw ang aking hiling"), line(17.2, 20.5, "Kahit malayo ka man")]);
-        let guide = vec![GuideNote { start: 10.0, end: 10.9, midi: 64.0 }, GuideNote { start: 11.0, end: 11.8, midi: 67.0 }, GuideNote { start: 11.9, end: 13.3, midi: 69.0 }, GuideNote { start: 13.6, end: 14.6, midi: 67.0 }, GuideNote { start: 14.7, end: 16.8, midi: 64.0 }];
-        let at = 12.2;
-        let mut session = Session::new(t.clone());
-        session.ready(SongForSing { key: Key { root: 9, minor: true }, fixed: false, guide: guide.clone() });
-        session.last_at = at;
-        let mut x = 9.5;
-        while x <= at {
-            let m = guide.iter().find(|n| x >= n.start && x < n.end).map(|n| n.midi + 0.25 * (x as f32 * 11.0).sin());
-            session.heard(SingEvent::Pitch(m), x, true);
-            x += 0.02;
-        }
-        match state {
-            "howl" => session.heard(SingEvent::Howl(HowlState::Notching { hz: 1000.0 }), at, true),
-            "lost" => session.heard(SingEvent::MicLost, at, true),
-            _ => {}
-        }
+        let (session, lines) = session::sample(t.clone(), state);
+        let at = session.last_at;
         NOW.with(|n| *n.borrow_mut() = Some(Sung { session, lines, shot_at: Some(at) }));
-        session::hold_level(0.55);
         v.meter.set_value(0.55);
         self.show_key();
         // (popovers are windows of their own: caught with the whole screen)
