@@ -4,7 +4,7 @@ The same features on the computer (Linux and Windows) and the phone (Android). T
 screens are made for a phone, so they look and work differently; this list is about what each
 one **can do**, not how it looks. Kept in step with every change (owner, 2026-11-02).
 
-As of: computer **0.7.24**, phone **1.2.3** (released versions). Built but not released yet:
+As of: computer **0.7.26**, phone **1.2.3** (released versions). Built but not released yet:
 marked 🔜.
 
 ✅ has it · ❌ missing (a gap to close) · ➖ not needed there (the platform does it its own way)
@@ -56,9 +56,9 @@ marked 🔜.
 |---|---|---|---|---|---|---|
 | Part sliders: Drums, Bass, Other, Vocals | ✅ | ✅ | ✅ | ✅ | ❌ | iPhone: one tap: Song, Karaoke, Vocals only |
 | Song / No vocals / Vocals only, carrying on to the next songs (each split as it starts, the next ahead) | 🔜 | 🔜 | ✅ | ✅ | 🔜 | computer: the buttons show Song with "Splitting for No vocals…" and Turn Off till the song is split (#67); Linux and Windows had the buttons built but never on screen; iPhone: the next song isn't split ahead yet |
-| Sing: karaoke with your own mic (big lyrics, the pitch lane, auto-tune in the song's key, reverb, guide voice, transpose, score) | 🔜 | 🔜 | 🔜 | ❌ | ❌ | #1758 on the Board; the computer only for now (the owner's choice, 2026-12-17) |
-| Record your singing, and Karaoke Recordings | 🔜 | 🔜 | 🔜 | ❌ | ❌ | FLAC, in Music › Radiance Music › Karaoke |
-| Microphone settings (input, channel, output, Hear Myself, delay, test) | 🔜 | 🔜 | 🔜 | ❌ | ❌ | Windows: ASIO for an interface that has it |
+| Sing: karaoke with your own mic (big lyrics, the pitch lane, auto-tune in the song's key, reverb, guide voice, transpose, score) | ✅ | ✅ | ✅ | ❌ | ❌ | #1758 on the Board; the computer only for now (the owner's choice, 2026-12-17) |
+| Record your singing, and Karaoke Recordings | ✅ | ✅ | ✅ | ❌ | ❌ | FLAC, in Music › Radiance Music › Karaoke |
+| Microphone settings (input, channel, output, Hear Myself, delay, test) | ✅ | ✅ | ✅ | ❌ | ❌ | Windows: ASIO for an interface that has it |
 | Two-part songs: Music and Vocals sliders | ✅ | ✅ | ✅ | 🔜 | ❌ | the phone's split (0.5.17, #43); on the computer, songs split before there were four parts |
 | Keeps the loudness when parts are turned down | ✅ | ✅ | ✅ | ✅ | ❌ | |
 | Low cut, High cut, Reverb (one setting, every song) | ✅ | ✅ | ✅ | ✅ | 🔜 | built into the computer app since 0.7.14; iPhone: on saved and split songs |

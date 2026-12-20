@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.26 — 2026-12-20
 
 - **Sing: karaoke with your own mic (Windows and Linux):** Sing (the microphone, in the player bar; on Windows in the sidebar too) turns the song's singer down and shows big lyrics, with the song's notes and your voice's line under them.
   - **Auto-tune in the song's key:** the key is found by itself (pick another, or All Notes, in Key), with Strength and Humanize, and Reverb on your voice.
@@ -8,7 +8,7 @@
   - **Guide Voice** brings the song's own singer back as much as you like.
   - **Record** keeps your voice with the song as FLAC, in Music › Radiance Music › Karaoke, and Karaoke Recordings lists them.
   - **A score** at the end, and your best for each song.
-  - **Microphone settings:** the input and its channel, the output (an M-Audio AIR by itself when it's connected, with its ASIO driver on Windows), Hear Myself, the measured delay, and a 5-second test.
+  - **Microphone settings:** the input and its channel, the output (an M-Audio AIR by itself when it's connected, with its ASIO driver on Windows), Hear Myself, the measured delay, and a 5-second test. Hear Myself is on the Sing bar too.
   - **Feedback guard:** a howl is caught and turned down. On speakers, your voice is left to the interface's own monitor.
   - A song not split yet is split first (Music + Vocals, a few seconds).
 
