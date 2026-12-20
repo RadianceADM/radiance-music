@@ -1,4 +1,4 @@
-//! The voice's chain in Sing: howl guard → gate → low cut (100 Hz) → pitch → auto-tune (the shifter) → reverb → gain. It works
+//! The voice's chain in Sing: howl guard → gate → low cut (100 Hz) → pitch → auto-tune (the shifter) → reverb → gain → limiter. It works
 //! on the mic's blocks in place; nothing waits for a pitch estimate (the shifter follows the last one).
 
 use super::howl::{HowlGuard, HowlState};
@@ -48,6 +48,28 @@ pub struct VoiceChain {
     /// How much of the shifter is heard (1: auto-tune on, 0: off), and the block before it.
     tuned: f32,
     dry: Vec<f32>,
+    limiter: Limiter,
+}
+
+/// The loudest the voice leaves the chain (−1 dB under full scale).
+const LOUDEST: f32 = 0.89;
+
+/// Keeps a loud voice under full scale by turning it down, never by cutting its tops off.
+struct Limiter {
+    /// The voice's peak, falling slowly.
+    peak: f32,
+    fall: f32,
+}
+
+impl Limiter {
+    fn new(rate: f32) -> Limiter {
+        Limiter { peak: 0.0, fall: (-1.0 / (0.150 * rate)).exp() }
+    }
+    #[inline]
+    fn run(&mut self, x: f32) -> f32 {
+        self.peak = x.abs().max(self.peak * self.fall);
+        if self.peak > LOUDEST { x * LOUDEST / self.peak } else { x }
+    }
 }
 
 /// Quieter than this (RMS of a block) is closed off: the room's hiss, the next room.
@@ -78,6 +100,7 @@ impl VoiceChain {
             last: None,
             tuned: 1.0,
             dry: Vec::new(),
+            limiter: Limiter::new(rate as f32),
         }
     }
 
@@ -160,7 +183,7 @@ impl VoiceChain {
             } else {
                 x
             };
-            *v = y * gain;
+            *v = self.limiter.run(y * gain);
         }
         pitch
     }
@@ -243,6 +266,42 @@ mod tests {
         let heard: Vec<f32> = out.iter().skip(20).flatten().copied().collect();
         assert!(!heard.is_empty());
         assert!(heard.iter().all(|m| (m - 61.4).abs() * 100.0 < 5.0), "{heard:?}");
+    }
+
+    #[test]
+    fn a_loud_voice_is_turned_down_not_cut_off() {
+        // a hot mic at +12 dB: four times over full scale before
+        let x: Vec<f32> = sing(|_| 57.0, RATE as usize).iter().map(|v| v * 3.0).collect();
+        let sung = |gain_db: f32| {
+            let s = VoiceSettings { tune_on: false, gain_db, ..hard(C_MAJOR) };
+            let mut chain = VoiceChain::new(RATE);
+            let mut out = x.clone();
+            for b in out.chunks_mut(120) {
+                chain.process(b, &s);
+            }
+            out
+        };
+        let out = sung(12.0);
+        let peak = out.iter().fold(0f32, |a, v| a.max(v.abs()));
+        assert!(peak <= 0.95, "peak {peak}");
+        // the shape stays the voice's own: beside the same voice at a low level, only the level differs
+        let low = sung(-24.0);
+        let (o, i) = (&out[24_000..], &low[24_000..]);
+        let k = o.iter().zip(i).map(|(o, i)| o * i).sum::<f32>() / i.iter().map(|v| v * v).sum::<f32>();
+        let off = o.iter().zip(i).map(|(o, i)| (o - k * i).powi(2)).sum::<f32>() / o.iter().map(|v| v * v).sum::<f32>();
+        // (tops cut off at full scale, as before: far more)
+        let cut: Vec<f32> = i.iter().map(|v| (v * 63.1).clamp(-1.0, 1.0)).collect();
+        let kc = cut.iter().zip(i).map(|(o, i)| o * i).sum::<f32>() / i.iter().map(|v| v * v).sum::<f32>();
+        let bad = cut.iter().zip(i).map(|(o, i)| (o - kc * i).powi(2)).sum::<f32>() / cut.iter().map(|v| v * v).sum::<f32>();
+        assert!(off < 0.01 && bad > 5.0 * off, "{:.2} % distorted (cut off: {:.2} %)", off * 100.0, bad * 100.0);
+    }
+
+    #[test]
+    fn a_quiet_voice_isnt_touched_by_the_limiter() {
+        let mut l = Limiter::new(RATE as f32);
+        for v in sing(|_| 57.0, 4_800) {
+            assert_eq!(l.run(v), v);
+        }
     }
 
     #[test]

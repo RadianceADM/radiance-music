@@ -38,6 +38,8 @@ pub struct HowlGuard {
 
 const MOST_NOTCHES: usize = 4;
 const NOTCH_Q: f64 = 10.0;
+/// How long a notch stays after the last howl (s).
+const NOTCH_S: f32 = 10.0;
 /// A howl: one note, most of the sound, growing a steady ≥ 1 dB a look (half a frame) for 3 looks.
 const PURE: f32 = 0.5;
 const GROWS_DB: f32 = 1.2;
@@ -84,6 +86,10 @@ impl HowlGuard {
             }
         }
         self.since_notch = self.since_notch.saturating_add(mono.len());
+        // long over: the voice gets those notes back (a howl that returns is caught again)
+        if !self.ducking && self.since_notch > (self.rate * NOTCH_S) as usize {
+            self.notches.clear();
+        }
         if self.ducking {
             HowlState::Ducking
         } else if self.since_notch < (self.rate * 3.0) as usize {
@@ -257,6 +263,19 @@ mod tests {
         assert!(db(end, start) < 3.0, "{} dB", db(end, start));
         let caught = states.iter().find(|(_, s)| matches!(s, HowlState::Notching { .. })).map(|(i, _)| *i);
         assert!(caught.is_some_and(|i| i <= 4800), "notched at {caught:?}");
+    }
+
+    #[test]
+    fn a_notch_goes_once_the_howl_is_long_over() {
+        // one loud moment mustn't thin the voice for the rest of the night
+        let mut g = HowlGuard::new(RATE);
+        room_loop(Some(&mut g));
+        assert!(!g.notches.is_empty());
+        let mut quiet = vec![0f32; 480];
+        for _ in 0..1_200 {
+            g.process(&mut quiet); // 12 s
+        }
+        assert!(g.notches.is_empty(), "{} still cut", g.notches.len());
     }
 
     #[test]
