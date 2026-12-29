@@ -1,5 +1,5 @@
-//! Radiance Music: search any song and play it. Lossless recordings from the free
-//! libraries (Internet Archive) come first; YouTube Music is the fallback. A liked
+//! Radiance Music: search any song and play it: your own songs and your servers' first,
+//! then YouTube Music. A liked
 //! song is saved (with its synced lyrics and album art), and the Mixer has its
 //! own low cut, high cut and reverb (fx.rs).
 //!
@@ -9,7 +9,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use radiance_engine::align;
-use radiance_engine::archive;
 use radiance_engine::art;
 use radiance_engine::beat;
 use radiance_engine::db;
@@ -64,12 +63,17 @@ use gtk::{gdk, glib};
 
 pub use radiance_engine::APP_ID;
 
-const ICONS: [(&str, &str); 11] = [
+const ICONS: [(&str, &str); 15] = [
     ("lossless-symbolic", include_str!("../data/icons/lossless-symbolic.svg")),
     (APP_ID, include_str!("../data/icons/io.github.radianceadm.Music.svg")),
     ("heart-filled-symbolic", include_str!("../data/icons/heart-filled-symbolic.svg")),
     ("heart-outline-symbolic", include_str!("../data/icons/heart-outline-symbolic.svg")),
     ("equalizer-symbolic", include_str!("../data/icons/equalizer-symbolic.svg")),
+    // Sing's controls (the icon theme has none for them)
+    ("sing-key-symbolic", include_str!("../data/icons/sing-key-symbolic.svg")),
+    ("sing-transpose-symbolic", include_str!("../data/icons/sing-transpose-symbolic.svg")),
+    ("sing-tune-symbolic", include_str!("../data/icons/sing-tune-symbolic.svg")),
+    ("sing-reverb-symbolic", include_str!("../data/icons/sing-reverb-symbolic.svg")),
     // a listening party's reactions: the server's own soft pictures (no emoji font needed)
     ("rms-react-fire", include_str!("../data/icons/rms-react-fire.svg")),
     ("rms-react-love", include_str!("../data/icons/rms-react-love.svg")),
@@ -125,16 +129,11 @@ fn install_icons() {
     }
 }
 
-/// `radiance-music --probe QUERY`: searches both sources, then decodes the first
-/// lossless and the first YouTube result into nothing (no sound), seeking once,
-/// and looks up their lyrics. Checks everything but the speakers.
+/// `radiance-music --probe QUERY`: searches YouTube Music, then decodes the first
+/// result into nothing (no sound), seeking once, and looks up its lyrics. Checks everything but the speakers.
 fn probe(query: &str) -> glib::ExitCode {
     use gst::prelude::*;
     use std::time::{Duration, Instant};
-    let found = archive::search(query);
-    for t in &found {
-        println!("lossless | {} | {} | {} | {} | {}", t.title, t.artist, t.album, t.length(), t.format);
-    }
     let yt = youtube::search(query);
     for t in yt.iter().take(5) {
         println!("youtube  | {} | {} | {} | {}", t.title, t.artist, t.album, t.length());
@@ -144,10 +143,6 @@ fn probe(query: &str) -> glib::ExitCode {
         return glib::ExitCode::FAILURE;
     }
     let mut tries = vec![];
-    if let Some(t) = found.first() {
-        // as the app plays it: on Windows through the relay (see relay::add_web)
-        tries.push((if cfg!(windows) { relay.add_web(&t.id) } else { t.id.clone() }, t.clone()));
-    }
     if let Some(t) = yt.first() {
         let at = Instant::now();
         match youtube::stream(&t.id) {
@@ -1349,6 +1344,17 @@ fn main() -> glib::ExitCode {
             // RADIANCE_SHOT_SPLITTING=1: the Splitting window open
             if std::env::var_os("RADIANCE_SHOT_SPLITTING").is_some() {
                 ui.shot_splitting();
+            }
+            // RADIANCE_SHOT_SING=singing|howl|lost|unsplit|score: Sing open in that state (a made-up moment of a song)
+            if let Ok(state) = std::env::var("RADIANCE_SHOT_SING") {
+                ui.shot_sing(&state);
+            }
+            // RADIANCE_SHOT_MIC=1: Microphone settings open; RADIANCE_SHOT_RECORDINGS=1: Karaoke Recordings open
+            if std::env::var_os("RADIANCE_SHOT_MIC").is_some() {
+                ui.shot_microphone();
+            }
+            if std::env::var_os("RADIANCE_SHOT_RECORDINGS").is_some() {
+                ui.shot_recordings();
             }
             // RADIANCE_SHOT_SERVERS=1: Servers… open (RADIANCE_SHOT_PAGE=server: the first server's page)
             if std::env::var_os("RADIANCE_SHOT_SERVERS").is_some() {

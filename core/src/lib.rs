@@ -18,6 +18,8 @@ pub mod server_words;
 pub mod share_words;
 pub mod sing;
 pub mod suggest;
+pub mod dsp;
+pub mod karaoke;
 pub mod split_queue;
 pub mod track;
 pub mod trouble;

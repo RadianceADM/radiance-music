@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.7.26 — 2026-12-20
+
+- **Sing: karaoke with your own mic (Windows and Linux):** Sing (the microphone, in the player bar; on Windows in the sidebar too) turns the song's singer down and shows big lyrics, with the song's notes and your voice's line under them.
+  - **Auto-tune in the song's key:** the key is found by itself (pick another, or All Notes, in Key), with Strength and Humanize, and Reverb on your voice.
+  - **Transpose** the song up or down 6 semitones; the key and the notes follow.
+  - **Guide Voice** brings the song's own singer back as much as you like.
+  - **Record** keeps your voice with the song as FLAC, in Music › Radiance Music › Karaoke, and Karaoke Recordings lists them.
+  - **A score** at the end, and your best for each song.
+  - **Microphone settings:** the input and its channel, the output (an M-Audio AIR by itself when it's connected, with its ASIO driver on Windows), Hear Myself, the measured delay, and a 5-second test. Hear Myself is on the Sing bar too.
+  - **Feedback guard:** a howl is caught and turned down. On speakers, your voice is left to the interface's own monitor.
+  - A song not split yet is split first (Music + Vocals, a few seconds).
+
+## v0.7.25 — 2026-11-12
+
+- **Windows: the app opens after an update:** on a slower PC the first open after an update (or a new install) could close by itself before its window showed, while GStreamer went through its new files; the next open usually worked. The installer now does that step, and the app waits longer for it (#81).
+
+## v0.7.24 — 2026-11-12
+
+- **Remove from library:** a liked song's menu says Remove from library (it said Remove from Liked) and asks first; its saved file, parts, lyrics and cover go to the Trash, as before (#77).
+- **Search no longer lists free lossless recordings from the Internet Archive:** your own and your servers' songs come first, then YouTube Music. Songs you already liked from there stay and still play (#78).
+- **Windows: search results have their menu again:** right-click (or long-press, or the Menu key) a result for Play Next, Add to Queue, Add to Playlist and the rest (#79).
+- **The update pop-up says what's new:** it listed the release page's download steps (Windows, Linux, the Flatpak) instead of the new version's changes. It now shows the new version's own items, each in full (#76).
+
 ## v0.7.23 — 2026-11-10
 
 - **Your Radiance Music Server first (#75):** joined to a server, the app asks it before YouTube.

@@ -98,6 +98,12 @@ public sealed partial class SettingsPage : Page
         autoplay.Toggled += (_, _) => hub.Engine.SetAutoplay(autoplay.IsOn);
         section.Children.Add(Card(autoplay));
         section.Children.Add(Card(BetweenSongs()));
+        // Sing's own (#1758): its microphone, and what was recorded
+        var karaoke = new StackPanel { Spacing = 8 };
+        karaoke.Children.Add(PageKit.Subtitle("Karaoke"));
+        karaoke.Children.Add(PageKit.IconButton("\uE720", "Microphone…", () => _ = Dialogs.MicrophoneDialog.Show(hub!, XamlRoot)));
+        karaoke.Children.Add(PageKit.IconButton("\uE7C8", "Karaoke Recordings…", () => _ = Dialogs.RecordingsDialog.Show(hub!, XamlRoot)));
+        section.Children.Add(Card(karaoke));
     }
 
     /// <summary>

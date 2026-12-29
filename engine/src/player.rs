@@ -159,6 +159,39 @@ fn watch_parts_start(stems: Rc<RefCell<Option<Rc<StemPipe>>>>, on_event: Rc<dyn 
 /// (Windows 0.7.11 asked for pulsesink too, and had no sound at all: real Windows 11 VM.)
 const SOUND_OUT: &str = if cfg!(windows) { "wasapisink" } else { "pulsesink" };
 
+/// Sing's output (an `AudioDevice::id`), for the songs that play while Sing is on; None: the system's own,
+/// as always.
+static SING_OUTPUT: Mutex<Option<String>> = Mutex::new(None);
+
+/// While Sing is on, the songs built from now on go out on `id` (Sing's output); None: as before.
+pub fn set_sing_output(id: Option<String>) {
+    *SING_OUTPUT.lock().unwrap() = id;
+}
+
+/// The `device` SOUND_OUT takes for Sing's output, when it's one SOUND_OUT can play to (an ASIO output
+/// isn't: the song then plays on the same interface through its shared driver, or the system's own).
+fn sing_output_device() -> Option<String> {
+    let id = SING_OUTPUT.lock().unwrap().clone()?;
+    let name = id.split_once(':').map(|(_, n)| n.to_string())?;
+    let asio = id.starts_with("asio:");
+    let monitor = gst::DeviceMonitor::new();
+    monitor.add_filter(Some("Audio/Sink"), None);
+    monitor.start().ok()?;
+    let devices = monitor.devices();
+    monitor.stop();
+    let made = devices.iter().filter(|d| if asio { crate::karaoke::mic::same_hardware(&d.display_name(), &name) } else { d.display_name() == name }).filter_map(|d| d.create_element(None).ok()).map(|e| {
+        let factory = e.factory().map(|f| f.name().to_string()).unwrap_or_default();
+        let device = e.find_property("device").and_then(|_| e.property::<Option<String>>("device"));
+        (factory, device)
+    });
+    same_kind_device(SOUND_OUT, made)
+}
+
+/// Of the elements a device makes (factory, its `device`), the `device` of one made by `factory`.
+fn same_kind_device(factory: &str, mut made: impl Iterator<Item = (String, Option<String>)>) -> Option<String> {
+    made.find_map(|(f, d)| if f == factory { d } else { None })
+}
+
 /// The stream named "Radiance Music" (music, with its icon), for the desktop's sound settings
 /// (PulseAudio's output only: the others have no such properties).
 fn name_stream(sink: &gst::Element) {
@@ -941,7 +974,7 @@ impl Player {
         let w = if whole.is_some() && all_up { 1.0 } else { 0.0 };
         let rate = rate.map(|r| format!(",rate={r}")).unwrap_or_default();
         let mut desc = format!(
-            "audiomixer name=mix ! audioconvert ! audio/x-raw,format=F32LE{rate} ! identity name=fx ! identity name=keeper ! volume name=master ! audioconvert ! {}{}{} name=sound ",
+            "audiomixer name=mix ! audioconvert ! audio/x-raw,format=F32LE{rate} ! identity name=fx ! identity name=transpose ! identity name=keeper ! volume name=master ! audioconvert ! {}{}{} name=sound ",
             if live && test_stuck() { "valve drop=true ! " } else { "" },
             if record.is_some() { "audio/x-raw,format=F32LE,channels=2 ! " } else { "" },
             // recording: in real time, its samples go into the file (below)
@@ -971,8 +1004,30 @@ impl Player {
         if let Some(fx) = pipeline.by_name("fx") {
             crate::fx::listen(&fx);
         }
+        // Sing's Transpose (0: untouched), before the limiter
+        if let Some(t) = pipeline.by_name("transpose") {
+            crate::karaoke::transpose::listen(&t);
+        }
         if let Some(keeper) = pipeline.by_name("keeper") {
             keep.clone().listen(&keeper);
+        }
+        // Sing's recording: the song as heard (karaoke/record.rs; nothing happens unless one is going)
+        if let Some(pad) = pipeline.by_name("keeper").and_then(|k| k.static_pad("src")) {
+            pad.add_probe(gst::PadProbeType::BUFFER, |pad, info| {
+                if !crate::karaoke::record::recording() {
+                    return gst::PadProbeReturn::Ok;
+                }
+                let caps = pad.current_caps();
+                let s = caps.as_ref().and_then(|c| c.structure(0));
+                let (Some(rate), Some(ch)) = (s.and_then(|s| s.get::<i32>("rate").ok()), s.and_then(|s| s.get::<i32>("channels").ok())) else { return gst::PadProbeReturn::Ok };
+                if let Some(gst::PadProbeData::Buffer(b)) = info.data.as_ref() {
+                    if let Ok(map) = b.map_readable() {
+                        let samples: Vec<f32> = map.as_slice().chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+                        crate::karaoke::record::song_block(rate.max(1) as u32, ch.max(1) as usize, &samples);
+                    }
+                }
+                gst::PadProbeReturn::Ok
+            });
         }
         // recording (tests): every sample as it reaches the sink, raw (32-bit float, interleaved)
         if let (Some(f), Some(out)) = (&record, pipeline.by_name("sound")) {
@@ -991,6 +1046,12 @@ impl Player {
         }
         if let (false, None, Some(out)) = (silent, &record, pipeline.by_name("sound")) {
             name_stream(&out);
+            // in Sing: the song goes out with the voice, on Sing's output (karaoke/mic.rs)
+            if let Some(device) = sing_output_device() {
+                if out.find_property("device").is_some() {
+                    out.set_property("device", device);
+                }
+            }
         }
         let on_event = on_event.clone();
         let start = Cell::new(start);
@@ -1576,5 +1637,18 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sing_output_uses_only_a_device_the_song_sink_can_play_to() {
+        let made = vec![("asiosink".to_string(), Some("{asio-clsid}".to_string())), ("wasapisink".to_string(), Some("air-endpoint".to_string()))];
+        assert_eq!(super::same_kind_device("wasapisink", made.clone().into_iter()).as_deref(), Some("air-endpoint"));
+        assert_eq!(super::same_kind_device("pulsesink", made.into_iter()), None);
+        // Sing off: nothing set, nothing looked up
+        super::set_sing_output(None);
+        assert_eq!(super::sing_output_device(), None);
     }
 }

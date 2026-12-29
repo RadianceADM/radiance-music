@@ -40,8 +40,10 @@ use crate::track::{Source, Track};
 
 mod party;
 mod rms;
+mod sing;
 pub use party::{PartyCard, PartyNext, PartyReaction, PartyState};
 pub use rms::{ServerPage, ServerRow, ServersState};
+pub use sing::{SingCard, SingFrame, SingStage, SingState};
 
 /// What changed (read it again with the getter of the same name).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -86,6 +88,8 @@ pub enum Change {
     Servers,
     /// The listening party you're in, or a server's party card (stage 4c-2).
     Party,
+    /// Sing: its stage, key, banner, bar or score card (the lane and the meter: sing_frame()).
+    Sing,
 }
 
 /// Share Songs with a Phone as its dialog shows it (stage 4b, the Linux app's src/ui/sharing.rs): which way, the QR's
@@ -257,8 +261,6 @@ pub trait Listener: Send + Sync + 'static {
 pub enum ListRef {
     /// Search: your liked songs that match.
     Mine,
-    /// Search: the free lossless libraries.
-    Lossless,
     /// Search: YouTube Music.
     Songs,
     /// Home: Made for you.
@@ -286,7 +288,6 @@ pub enum ListRef {
 pub struct Results {
     pub query: String,
     pub mine: Vec<Track>,
-    pub lossless: Option<Vec<Track>>,
     pub songs: Option<Vec<Track>>,
 }
 
@@ -473,6 +474,10 @@ struct View {
     party: PartyState,
     party_cards: HashMap<String, PartyCard>,
     server_pages: HashMap<String, ServerPage>,
+    sing: SingState,
+    sing_frame: SingFrame,
+    /// Microphone settings as last kept (read by the apps without waiting for the engine).
+    mic: crate::karaoke::mic::MicSettings,
 }
 
 /// Between the app's threads and the engine's.
@@ -522,6 +527,12 @@ fn host() -> &'static async_channel::Sender<Job> {
         jobs
     })
 }
+
+/// How long the app waits for its engine to start. The first start after an install or an update goes through
+/// GStreamer's plugins (every file is new); on a slower Windows PC, with the antivirus looking at each one, that took
+/// longer than the 30 s it waited before, and the app closed before its window showed (#81). The installer makes
+/// that list now; this is for when it couldn't.
+const START_LIMIT: Duration = Duration::from_secs(180);
 
 /// Each engine started gets a number: answers meant for an earlier one are dropped.
 static EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -589,6 +600,9 @@ impl Controller {
                 party: PartyState::default(),
                 party_cards: HashMap::new(),
                 server_pages: HashMap::new(),
+                sing: SingState::default(),
+                sing_frame: SingFrame::default(),
+                mic: settings::load().mic,
             }),
             liked_q: Mutex::new(String::new()),
         });
@@ -601,7 +615,7 @@ impl Controller {
             engine.start_up();
             let _ = ready_tx.send(());
         }));
-        if sent.is_err() || ready_rx.recv_timeout(std::time::Duration::from_secs(30)).is_err() {
+        if sent.is_err() || ready_rx.recv_timeout(START_LIMIT).is_err() {
             RUNNING.store(false, Ordering::SeqCst);
             return Err("Radiance Music's engine didn't start".into());
         }
@@ -616,7 +630,7 @@ impl Controller {
         }
     }
 
-    /// Searches (the free lossless libraries and YouTube Music); fewer than 2 letters clear it.
+    /// Searches (YouTube Music; your own songs are matched on top); fewer than 2 letters clear it.
     pub fn search(&self, q: &str) {
         let q = q.to_string();
         self.post(move |e| e.search(q));
@@ -886,6 +900,11 @@ impl Controller {
         self.menu_song(key, place).map(|(t, _)| crate::share::song_link(&t))
     }
 
+    /// The title of the song a menu was opened on (Remove from library's question names it).
+    pub fn song_title(&self, key: &str, place: Place) -> Option<String> {
+        self.menu_song(key, place).map(|(t, _)| t.title)
+    }
+
     /// The song a menu was opened on, and whether it's liked: wherever it's shown, else its playlist's copy.
     fn menu_song(&self, key: &str, place: Place) -> Option<(Track, bool)> {
         let (t, liked) = self.shared.view(|v| {
@@ -894,7 +913,6 @@ impl Controller {
             let t = v.liked.iter().map(|(t, _)| t).find(|t| t.key() == key).cloned()
                 .or_else(|| hit(&v.queue.0))
                 .or_else(|| hit(&v.results.mine))
-                .or_else(|| v.results.lossless.as_deref().and_then(hit))
                 .or_else(|| v.results.songs.as_deref().and_then(hit))
                 .or_else(|| hit(&v.home.mix))
                 .or_else(|| hit(&v.home.recent))
@@ -1537,8 +1555,8 @@ struct Engine {
     search_gen: Cell<u64>,
     suggest_gen: Cell<u64>,
     query: RefCell<String>,
-    /// What the search found, as found: (lossless, YouTube Music).
-    found: RefCell<(Option<Vec<Track>>, Option<Vec<Track>>)>,
+    /// What the search found, as found (YouTube Music's).
+    found: RefCell<Option<Vec<Track>>>,
     liked: RefCell<Vec<Track>>,
     /// Liked songs being saved now.
     saving: RefCell<HashSet<String>>,
@@ -1616,6 +1634,8 @@ struct Engine {
     rms: rms::Rms,
     /// Listening parties (stage 4c-2, controller/party.rs).
     party: party::Parties,
+    /// Sing (#1758, controller/sing.rs).
+    singing: sing::Singing,
     splitting_two: RefCell<Option<Track>>,
     split_asked: RefCell<HashSet<String>>,
     /// The Mixer's sliders for this run (not kept, as the GTK app's), and the voice button.
@@ -1662,7 +1682,7 @@ impl Engine {
             search_gen: Cell::new(0),
             suggest_gen: Cell::new(0),
             query: RefCell::default(),
-            found: RefCell::new((Some(Vec::new()), Some(Vec::new()))),
+            found: RefCell::new(Some(Vec::new())),
             liked: RefCell::default(),
             saving: RefCell::default(),
             genres_busy: Cell::new(false),
@@ -1716,6 +1736,7 @@ impl Engine {
             pulse_for: RefCell::default(),
             rms: rms::Rms::default(),
             party: party::Parties::default(),
+            singing: sing::Singing::default(),
         }
     }
 
@@ -1804,7 +1825,8 @@ impl Engine {
         });
     }
 
-    fn shut_down(&self) {
+    fn shut_down(self: &Rc<Self>) {
+        self.sing_close(); // the mic off, a recording kept
         self.save_session();
         self.let_go_of_video();
         if let Some(p) = self.player.borrow().as_ref() {
@@ -1855,7 +1877,6 @@ impl Engine {
         }
         self.shared.view(|v| match list {
             ListRef::Mine => v.results.mine.clone(),
-            ListRef::Lossless => v.results.lossless.clone().unwrap_or_default(),
             ListRef::Songs => v.results.songs.clone().unwrap_or_default(),
             ListRef::Mix => v.home.mix.clone(),
             ListRef::Recent => v.home.recent.clone(),
@@ -1889,7 +1910,7 @@ impl Engine {
             self.play_current();
             return;
         }
-        if matches!(list, ListRef::Songs | ListRef::Lossless | ListRef::Mine) {
+        if matches!(list, ListRef::Songs | ListRef::Mine) {
             self.play_with_radio(tracks[i].clone());
             return;
         }
@@ -2296,8 +2317,7 @@ impl Engine {
         let found = self.found.borrow();
         hit(self.queue.borrow().tracks())
             .or_else(|| hit(&self.liked.borrow()))
-            .or_else(|| found.0.as_deref().and_then(hit))
-            .or_else(|| found.1.as_deref().and_then(hit))
+            .or_else(|| found.as_deref().and_then(hit))
             .or_else(|| hit(&self.mix.borrow()))
             .or_else(|| self.history.borrow().iter().map(|(t, _)| t).find(|t| t.key() == key).cloned())
             // a playlist's song found nowhere else (its page's menu, heart, Play Next)
@@ -4396,49 +4416,37 @@ impl Engine {
         self.search_gen.set(gen);
         *self.query.borrow_mut() = q.clone();
         if q.chars().count() < 2 {
-            *self.found.borrow_mut() = (Some(Vec::new()), Some(Vec::new()));
+            *self.found.borrow_mut() = Some(Vec::new());
             self.publish_results();
             return;
         }
-        *self.found.borrow_mut() = (None, None);
+        *self.found.borrow_mut() = None;
         self.publish_results();
-        for kind in [Kind::Lossless, Kind::Songs] {
-            let sources = self.shared.sources.clone();
-            let q = q.clone();
-            self.bg(
-                move || {
-                    let found = sources.search(kind, &q);
-                    // YouTube Music found nothing: is it the song, or the internet?
-                    let reached = kind != Kind::Songs || !found.is_empty() || sources.reachable();
-                    (found, reached)
-                },
-                move |e, (found, reached)| {
-                    if kind == Kind::Songs {
-                        e.set_online_by(reached, true);
-                    }
-                    if e.search_gen.get() != gen {
-                        return; // typed on since
-                    }
-                    {
-                        let mut f = e.found.borrow_mut();
-                        if kind == Kind::Lossless {
-                            f.0 = Some(found);
-                        } else {
-                            f.1 = Some(found);
-                        }
-                    }
-                    e.publish_results();
-                },
-            );
-        }
+        let sources = self.shared.sources.clone();
+        self.bg(
+            move || {
+                let found = sources.search(Kind::Songs, &q);
+                // YouTube Music found nothing: is it the song, or the internet?
+                let reached = !found.is_empty() || sources.reachable();
+                (found, reached)
+            },
+            move |e, (found, reached)| {
+                e.set_online_by(reached, true);
+                if e.search_gen.get() != gen {
+                    return; // typed on since
+                }
+                *e.found.borrow_mut() = Some(found);
+                e.publish_results();
+            },
+        );
     }
 
     fn publish_results(&self) {
         let query = self.query.borrow().clone();
-        let (lossless, songs) = self.found.borrow().clone();
-        let a = search::arrange(&self.liked.borrow(), lossless, songs, None, &query);
+        let songs = self.found.borrow().clone();
+        let a = search::arrange(&self.liked.borrow(), songs, None, &query);
         let mine = if query.chars().count() < 2 { Vec::new() } else { a.mine };
-        self.shared.view(|v| v.results = Results { query, mine, lossless: a.lossless, songs: a.youtube });
+        self.shared.view(|v| v.results = Results { query, mine, songs: a.youtube });
         self.shared.tell(Change::Results);
     }
 

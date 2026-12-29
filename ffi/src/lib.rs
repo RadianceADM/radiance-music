@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod sing;
+
 use radiance_core::library::{counts_text, row_subtitle, Saved};
 use radiance_core::menu;
 
@@ -47,6 +49,8 @@ pub enum ChangeKind {
     Servers,
     /// The listening party you're in, or a server page's party card (stage 4c-2).
     Party,
+    /// Sing: its stage, key, banner, bar or score card.
+    Sing,
 }
 
 impl From<Change> for ChangeKind {
@@ -75,6 +79,7 @@ impl From<Change> for ChangeKind {
             Change::Share => ChangeKind::Share,
             Change::Servers => ChangeKind::Servers,
             Change::Party => ChangeKind::Party,
+            Change::Sing => ChangeKind::Sing,
             Change::Suggestions => ChangeKind::Suggestions,
         }
     }
@@ -84,7 +89,6 @@ impl From<Change> for ChangeKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum ListKind {
     Mine,
-    Lossless,
     Songs,
     Mix,
     Recent,
@@ -96,7 +100,6 @@ impl From<ListKind> for ListRef {
     fn from(l: ListKind) -> Self {
         match l {
             ListKind::Mine => ListRef::Mine,
-            ListKind::Lossless => ListRef::Lossless,
             ListKind::Songs => ListRef::Songs,
             ListKind::Mix => ListRef::Mix,
             ListKind::Recent => ListRef::Recent,
@@ -173,10 +176,8 @@ fn results_view(r: controller::Results, off: bool, rows: &Rows) -> ResultsView {
     use radiance_core::words::{self, Kind};
     ResultsView {
         mine_note: words::liked_matches(r.mine.len()),
-        lossless_note: words::search_note(Kind::Lossless, r.lossless.as_ref().map(Vec::len), off, &r.query),
         songs_note: words::search_note(Kind::Songs, r.songs.as_ref().map(Vec::len), off, &r.query),
         mine: rows.songs(&r.mine),
-        lossless: r.lossless.as_deref().map(|v| rows.songs(v)),
         songs: r.songs.as_deref().map(|v| rows.songs(v)),
         query: r.query,
     }
@@ -228,9 +229,7 @@ pub struct ResultsView {
     pub query: String,
     pub mine: Vec<SongView>,
     pub mine_note: String,
-    pub lossless: Option<Vec<SongView>>,
     pub songs: Option<Vec<SongView>>,
-    pub lossless_note: String,
     pub songs_note: String,
 }
 
@@ -932,6 +931,10 @@ impl MusicEngine {
     pub fn song_link(&self, key: String, place: MenuPlace) -> Option<String> {
         self.inner.song_link(&key, place.into())
     }
+    /// The song's title, for Remove from library's question.
+    pub fn song_title(&self, key: String, place: MenuPlace) -> Option<String> {
+        self.inner.song_title(&key, place.into())
+    }
     /// Share Songs with a Phone (stage 4b).
     pub fn share_start(&self, to_phone: bool) {
         self.inner.share_start(to_phone);
@@ -1143,6 +1146,13 @@ pub fn engine_version() -> String {
 #[uniffi::export]
 pub fn browse_tiles() -> Vec<BrowseTile> {
     radiance_core::words::BROWSE.iter().map(|(label, query)| BrowseTile { label: label.to_string(), query: query.to_string() }).collect()
+}
+
+/// `--warm-up` (the installer, #81): GStreamer's list of its plugins made now, so the first open after an install or
+/// an update doesn't wait for it. True when GStreamer started.
+#[uniffi::export]
+pub fn warm_up() -> bool {
+    radiance_engine::check::warm_up()
 }
 
 /// The self-check's lines (the beta's version first).
@@ -2108,6 +2118,17 @@ pub struct PartyWords {
     pub reactions: Vec<PartyReactionView>,
 }
 
+/// The question a song's Remove from library asks first (its title, then its body).
+#[uniffi::export]
+pub fn remove_from_library_title(title: String) -> String {
+    radiance_core::words::remove_from_library_title(&title)
+}
+
+#[uniffi::export]
+pub fn remove_from_library_body() -> String {
+    radiance_core::words::REMOVE_FROM_LIBRARY_BODY.into()
+}
+
 #[uniffi::export]
 pub fn party_words() -> PartyWords {
     use radiance_core::server_words as w;
@@ -2502,7 +2523,7 @@ mod tests {
         let t = Track { source: Source::YouTube, id: "y1".into(), title: "Halo".into(), artist: "Ann".into(), album: String::new(), seconds: 200, art: String::new(), format: String::new(), file: None, video: false, genres: None };
         let mut rows = Rows::default();
         rows.liked.insert(t.key(), radiance_core::library::Saved::Streams);
-        let r = controller::Results { query: "halo".into(), mine: vec![t.clone()], lossless: None, songs: Some(vec![t]) };
+        let r = controller::Results { query: "halo".into(), mine: vec![t.clone()], songs: Some(vec![t]) };
         let v = results_view(r, false, &rows);
         assert!(v.mine[0].liked, "a liked song found in Search");
         assert!(v.songs.unwrap()[0].liked);

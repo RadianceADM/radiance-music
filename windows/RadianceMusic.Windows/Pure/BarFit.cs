@@ -12,6 +12,15 @@ public static class BarFit
     /// <summary>The five buttons (heart, mute, Mixer, Lyrics, Queue) and their five gaps (the slider's own included).</summary>
     public const double EndWithoutSlider = 5 * 36 + 5 * 6;
 
+    /// <summary>Sing's button and its gap (#1758): in the bar only where the whole slider still fits beside it; it's in the
+    /// sidebar at every width.</summary>
+    public const double SingButton = 36 + 6;
+
+    public static bool Sing(double inner) => Side(inner) >= EndWithoutSlider + Slider + SingButton;
+
+    /// <summary>The quality pill's widest here: it makes room for Sing's button.</summary>
+    public static double PillWidth(double inner) => Math.Min(Pill, Side(inner) - EndWithoutSlider - Slider - PillGap - SingButton);
+
     /// <summary>The end column's width in a bar `inner` px wide (columns 1* | 2*, at most 640 | 1*).</summary>
     public static double Side(double inner) => inner / 2 > Middle ? (inner - Middle) / 2 : inner / 4;
 

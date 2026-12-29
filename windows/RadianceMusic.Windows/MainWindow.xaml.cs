@@ -60,6 +60,8 @@ public sealed partial class MainWindow : Window
         // Splitting… (stage 3): the cores it may use, Pause Splitting, at the sidebar's foot
         // Downloading (owner, 2026-11-07): the liked songs not saved yet, with how many; always there
         downloadingItem = new NavigationViewItem { Content = hub.Engine.Downloading().Title, Tag = "downloading", Icon = new FontIcon { Glyph = "\uE896" } };
+        // Sing (#1758): here at every width (the bar's own button comes where there's room)
+        Nav.FooterMenuItems.Add(new NavigationViewItem { Content = "Sing", Tag = "sing", Icon = new FontIcon { Glyph = "\uE720" } });
         Nav.FooterMenuItems.Add(downloadingItem);
         Nav.FooterMenuItems.Add(new NavigationViewItem { Content = Native.Native.BetaWords().SplittingDialog, Tag = "splitting", Icon = new FontIcon { Glyph = "\uE8C6" }, SelectsOnInvoked = false });
         // "New Playlist" isn't a page (it asks for the name): it acts when clicked, it's never selected
@@ -154,6 +156,7 @@ public sealed partial class MainWindow : Window
         {
             "search" => (typeof(SearchPage), (object)hub),
             "playing" => (typeof(NowPlayingPage), hub),
+            "sing" => (typeof(SingPage), hub),
             "liked" => (typeof(LikedPage), hub),
             "history" => (typeof(HistoryPage), hub),
             "albums" => (typeof(LibraryPage), new PageArgs(hub, GroupKind.Albums)),
@@ -323,6 +326,12 @@ public sealed partial class MainWindow : Window
 
     private void OnChange(ChangeKind what)
     {
+        // the score of a song sung, when Sing was left as it ended
+        if (what == ChangeKind.Sing && Pages.Content is not SingPage && hub.Engine.Sing().Card is { } sung)
+        {
+            hub.Engine.SingCardSeen();
+            Say($"{sung.Title}: {sung.Score}. {sung.Line}");
+        }
         if (what == ChangeKind.Playlists) RenderPlaylists();
         if (what == ChangeKind.Servers) RenderServers();
         if (what == ChangeKind.Liked) downloadingItem.Content = hub.Engine.Downloading().Title;

@@ -9,7 +9,7 @@
     <name>Radiance Innovation Centers</name>
   </developer>
   <description>
-    <p>An open beta. Search any song and play it, lossless first. Like it, and it's saved on your computer with its cover, its lyrics and its music video, so it plays with no internet.</p>
+    <p>An open beta. Search any song and play it: your own songs and your servers' first, then YouTube Music. Like it, and it's saved on your computer with its cover, its lyrics and its music video, so it plays with no internet.</p>
     <p>Split a liked song into drums, bass, other and vocals right on your computer, and turn each one up or down in the Mixer. The lyrics light up word by word as they're sung.</p>
   </description>
   <launchable type="desktop-id">io.github.radianceadm.Music.desktop</launchable>
@@ -17,6 +17,9 @@
   <url type="bugtracker">https://github.com/RadianceADM/radiance-music/issues</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.26" date="2026-12-20"/>
+    <release version="0.7.25" date="2026-11-12"/>
+    <release version="0.7.24" date="2026-11-12"/>
     <release version="0.7.23" date="2026-11-10"/>
     <release version="0.7.22" date="2026-11-09"/>
     <release version="0.7.21" date="2026-11-08"/>

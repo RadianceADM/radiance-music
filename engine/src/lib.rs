@@ -11,7 +11,6 @@ pub const APP_ID: &str = "io.github.radianceadm.Music";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod align;
-pub mod archive;
 pub mod art;
 pub mod comref;
 pub mod audio_io;
@@ -25,6 +24,7 @@ pub mod fx;
 pub mod genre;
 pub mod history;
 pub mod home;
+pub mod karaoke;
 pub mod library;
 pub mod limiter;
 pub mod liking;

@@ -92,11 +92,12 @@ pub struct Fake {
     pub network_down: std::sync::atomic::AtomicBool,
     pub suggestions: Mutex<HashMap<String, (Duration, Vec<String>)>>,
     pub two_part_fetches: AtomicUsize,
+    /// How long the start's first look (is the network there?) takes: a slow start (#81).
+    pub start_wait: Mutex<Duration>,
 }
 
 fn kind_name(k: Kind) -> &'static str {
     match k {
-        Kind::Lossless => "lossless",
         Kind::Songs => "songs",
         Kind::Videos => "videos",
     }
@@ -185,6 +186,7 @@ impl Sources for Fake {
         false
     }
     fn network_available(&self) -> bool {
+        std::thread::sleep(*self.start_wait.lock().unwrap());
         !self.network_down.load(Ordering::SeqCst)
     }
     fn suggestions(&self, q: &str) -> Vec<String> {
@@ -297,24 +299,54 @@ fn ids(v: &Option<Vec<Track>>) -> Vec<String> {
     v.as_ref().map(|v| v.iter().map(|t| t.id.clone()).collect()).unwrap_or_default()
 }
 
+/// #81: the first start after an install or an update goes through GStreamer's plugins; on a slower Windows PC (the
+/// antivirus looking at each new file) that took longer than the 30 s the app waited, and it closed before its window
+/// showed. A slow start is still a start.
 #[test]
-fn a_search_fills_both_lists() {
+fn a_slow_start_still_starts() {
     let _l = setup();
     let fake = Arc::new(Fake::default());
-    fake.finds(Kind::Lossless, "binhi", vec![song(Source::Archive, "https://archive.example/a.flac", "Binhi Acoustic")]);
+    *fake.start_wait.lock().unwrap() = Duration::from_secs(35);
+    let (heard, _rx) = listener();
+    let c = Controller::start(heard, fake.clone()).expect("a 35 s start is still a start");
+    c.quit();
+}
+
+#[test]
+fn a_search_fills_its_list() {
+    let _l = setup();
+    let fake = Arc::new(Fake::default());
     fake.finds(Kind::Songs, "binhi", vec![song(Source::YouTube, "y1", "Binhi"), song(Source::YouTube, "y2", "Binhi Cover")]);
     let (heard, rx) = listener();
     let c = Controller::start(heard, fake.clone()).unwrap();
     c.search("binhi");
     let end = Instant::now() + Duration::from_secs(5);
-    while (c.results().lossless.is_none() || c.results().songs.is_none()) && Instant::now() < end {
+    while c.results().songs.is_none() && Instant::now() < end {
         wait_for(&rx, Change::Results, 0.5);
     }
     let r = c.results();
     assert_eq!(r.query, "binhi");
-    assert_eq!(ids(&r.lossless), ["https://archive.example/a.flac"]);
     assert_eq!(ids(&r.songs), ["y1", "y2"]);
     assert!(r.mine.is_empty());
+    c.quit();
+}
+
+#[test]
+fn a_search_asks_only_youtube_music() {
+    let _l = setup();
+    let fake = Arc::new(Fake::default());
+    fake.finds(Kind::Songs, "binhi", vec![song(Source::YouTube, "y1", "Binhi")]);
+    let (heard, rx) = listener();
+    let c = Controller::start(heard, fake.clone()).unwrap();
+    c.search("binhi");
+    let end = Instant::now() + Duration::from_secs(5);
+    while c.results().songs.is_none() && Instant::now() < end {
+        wait_for(&rx, Change::Results, 0.5);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    // one search: YouTube Music's; the Internet Archive is no longer asked
+    assert_eq!(fake.searches.load(Ordering::SeqCst), 1);
+    assert_eq!(ids(&c.results().songs), ["y1"]);
     c.quit();
 }
 
@@ -345,7 +377,7 @@ fn one_letter_clears_the_results() {
     c.search("b");
     assert!(wait_for(&rx, Change::Results, 2.0));
     let r = c.results();
-    assert_eq!((r.lossless.map(|v| v.len()), r.songs.map(|v| v.len())), (Some(0), Some(0)));
+    assert_eq!(r.songs.map(|v| v.len()), Some(0));
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(fake.searches.load(Ordering::SeqCst), 0);
     c.quit();
@@ -736,15 +768,15 @@ fn saved_files(title: &str) -> usize {
     std::fs::read_dir(radiance_engine::library::music_dir()).map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().contains(title)).count()).unwrap_or(0)
 }
 
-/// A controller whose Search's lossless list is `songs` (searched as `q`).
-fn with_lossless(q: &str, songs: Vec<Track>) -> (Controller, Arc<Fake>, Receiver<(Change, Instant)>) {
+/// A controller whose Search's YouTube Music list is `songs` (searched as `q`).
+fn with_found(q: &str, songs: Vec<Track>) -> (Controller, Arc<Fake>, Receiver<(Change, Instant)>) {
     let fake = Arc::new(Fake::default());
-    fake.finds(Kind::Lossless, q, songs);
+    fake.finds(Kind::Songs, q, songs);
     let (heard, rx) = listener();
     let c = Controller::start(heard, fake.clone()).unwrap();
     c.search(q);
     let end = Instant::now() + Duration::from_secs(5);
-    while c.results().lossless.as_ref().is_none_or(|v| v.is_empty()) && Instant::now() < end {
+    while c.results().songs.as_ref().is_none_or(|v| v.is_empty()) && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(20));
     }
     (c, fake, rx)
@@ -754,7 +786,7 @@ fn with_lossless(q: &str, songs: Vec<Track>) -> (Controller, Arc<Fake>, Receiver
 fn liking_puts_the_song_first_and_says_so() {
     let _g = setup();
     let one = song(Source::Archive, "https://example.invalid/liked-one.flac", "Liked One");
-    let (c, _fake, rx) = with_lossless("liking one", vec![one.clone()]);
+    let (c, _fake, rx) = with_found("liking one", vec![one.clone()]);
     c.toggle_like(&one.key());
     assert!(wait_for(&rx, Change::Liked, 5.0), "Liked Songs changed");
     assert!(until(3.0, || c.liked().first().is_some_and(|(t, _)| t.key() == one.key())), "first in Liked Songs");
@@ -781,7 +813,7 @@ fn liking_puts_the_song_first_and_says_so() {
 fn unliking_removes_it_and_says_so() {
     let _g = setup();
     let two = song(Source::Archive, "https://example.invalid/liked-two.flac", "Liked Two");
-    let (c, _fake, rx) = with_lossless("liking two", vec![two.clone()]);
+    let (c, _fake, rx) = with_found("liking two", vec![two.clone()]);
     c.toggle_like(&two.key());
     assert!(toasts_for(&c, &rx, 3.0).contains(&"Saved “Liked Two”".to_string()));
     c.toggle_like(&two.key());
@@ -795,7 +827,7 @@ fn unliking_removes_it_and_says_so() {
 fn unliking_while_saving_leaves_nothing() {
     let _g = setup();
     let three = song(Source::Archive, "https://example.invalid/liked-three.flac", "Liked Three");
-    let (c, fake, rx) = with_lossless("liking three", vec![three.clone()]);
+    let (c, fake, rx) = with_found("liking three", vec![three.clone()]);
     *fake.download_wait.lock().unwrap() = Duration::from_millis(1500);
     c.toggle_like(&three.key());
     assert!(until(1.0, || c.liked().first().is_some_and(|(_, s)| *s == radiance_core::library::Saved::Saving)), "it shows as saving");
@@ -810,7 +842,7 @@ fn unliking_while_saving_leaves_nothing() {
 fn downloading_lists_a_liked_song_until_its_saved() {
     let _g = setup();
     let four = song(Source::Archive, "https://example.invalid/liked-four.flac", "Liked Four");
-    let (c, fake, rx) = with_lossless("liking four", vec![four.clone()]);
+    let (c, fake, rx) = with_found("liking four", vec![four.clone()]);
     *fake.download_wait.lock().unwrap() = Duration::from_millis(800);
     assert!(c.downloading().iter().all(|(t, _)| t.key() != four.key()));
     c.toggle_like(&four.key());
@@ -3309,5 +3341,149 @@ fn a_song_split_on_its_server_is_followed() {
     assert!(until(3.0, || c.splits().away.is_empty()), "{:?}", c.splits().away);
     c.server_leave(&address);
     assert!(until(5.0, || c.servers().rows.is_empty()));
+    c.quit();
+}
+
+// ------------------------------------------------------------------ Sing (#1758)
+
+use radiance_core::karaoke::key::Key;
+use radiance_engine::controller::SingStage;
+
+/// The mic is a live test tone (no sound goes out: RADIANCE_SILENT).
+fn tone_mic(c: &Controller) {
+    let mut m = c.mic_settings();
+    m.input = Some("test:196".into());
+    c.set_mic_settings(m);
+}
+
+/// The saved microphone settings are read from a snapshot: never a wait that ends in the defaults (which the apps
+/// would write back over what was saved).
+#[test]
+fn microphone_settings_never_fall_back_to_the_defaults() {
+    let _l = setup();
+    let (heard, _rx) = listener();
+    let c = Controller::start(heard, Arc::new(Fake::default())).unwrap();
+    let mut m = c.mic_settings();
+    m.nudge_ms = 40;
+    m.output = Some("wasapi:Speakers (Realtek)".into());
+    c.set_mic_settings(m.clone());
+    assert_eq!(c.mic_settings(), m);
+    c.quit();
+    // the engine is gone: the last settings still, and at once
+    let t = Instant::now();
+    assert_eq!(c.mic_settings(), m);
+    assert!(t.elapsed() < Duration::from_millis(500), "it waited {:?}", t.elapsed());
+}
+
+#[test]
+fn sing_needs_a_song_first() {
+    let _l = setup();
+    let (heard, rx) = listener();
+    let c = Controller::start(heard, Arc::new(Fake::default())).unwrap();
+    if c.now().song.is_none() {
+        c.sing_open();
+        assert!(toasts_for(&c, &rx, 1.0).iter().any(|t| t == "Play a song first, then tap Sing"));
+        assert_eq!(c.sing().stage, SingStage::Closed);
+    }
+    c.quit();
+}
+
+/// The first Sing on a song not split yet: Headphones or Speakers, Split and Sing, then it starts by itself with the
+/// singer turned down; Transpose moves the key; Done Singing puts the singer back.
+#[test]
+fn sing_asks_splits_and_starts_by_itself() {
+    let _l = setup();
+    let t = wav("sing-first", 20.0);
+    let (c, fake, _rx, list) = with_list("sing first", vec![t.clone()]);
+    fake.split_makes_parts.store(true, Ordering::SeqCst);
+    *fake.split_wait.lock().unwrap() = Duration::from_millis(800);
+    let mut m = c.mic_settings();
+    m.headphones = None;
+    c.set_mic_settings(m);
+    tone_mic(&c);
+    c.play_from(list, 0, &t.key());
+    assert!(until(4.0, || c.now().playing), "never got going");
+    c.sing_open();
+    assert!(until(2.0, || c.sing().stage == SingStage::Asking), "{:?}", c.sing());
+    c.sing_listen_on(false);
+    // the first Sing splits by itself: no Split and Sing to tap
+    assert!(until(2.0, || c.sing().stage == SingStage::Splitting), "{:?}", c.sing());
+    let m = c.mic_settings();
+    assert_eq!((m.headphones, m.hear_myself), (Some(false), false), "on speakers the voice isn't sent back out");
+    assert_eq!(started(&fake), vec![(t.id.clone(), true)]);
+    assert!(until(10.0, || c.sing().stage == SingStage::Singing), "it didn't start by itself: {:?}", c.sing());
+    assert!(until(4.0, || gain(&c, "vocals") == 0.0), "the singer is still there: {:?}", c.now().mix.parts);
+    assert!(until(20.0, || c.sing().key.is_some()), "no key: {:?}", c.sing());
+    assert!(until(5.0, || c.sing_frame().level > 0.05 && c.sing_frame().line.iter().any(|(_, m)| m.is_some())), "the mic isn't heard");
+    // the bar's Hear Myself: shown as it is, and kept
+    assert!(!c.sing().hear_myself);
+    c.sing_hear_myself(true);
+    assert!(until(2.0, || c.sing().hear_myself && c.mic_settings().hear_myself), "{:?}", c.sing());
+    c.sing_pick_key(Some(Key { root: 9, minor: true }));
+    c.sing_transpose(3);
+    assert!(until(2.0, || c.sing().key_text == "Key: C minor" && c.sing().semis == 3), "{:?}", c.sing());
+    c.sing_close();
+    assert!(until(2.0, || c.sing().stage == SingStage::Closed && gain(&c, "vocals") == 1.0), "{:?} {:?}", c.sing(), c.now().mix.parts);
+    assert!(!c.sing().live && c.sing_frame().level == 0.0, "the mic is still on");
+    c.quit();
+}
+
+/// A split that fails goes back to Split and Sing with its message, and isn't tried again by itself.
+#[test]
+fn sing_does_not_retry_a_failed_split_by_itself() {
+    let _l = setup();
+    let t = wav("sing-fails", 20.0);
+    let (c, fake, _rx, list) = with_list("sing fails", vec![t.clone()]);
+    fake.split_fails.lock().unwrap().insert(t.id.clone());
+    *fake.split_wait.lock().unwrap() = Duration::from_millis(800);
+    let mut m = c.mic_settings();
+    m.headphones = Some(true);
+    c.set_mic_settings(m);
+    tone_mic(&c);
+    c.play_from(list, 0, &t.key());
+    assert!(until(4.0, || c.now().playing), "never got going");
+    c.sing_open();
+    assert!(until(3.0, || c.sing().stage == SingStage::Splitting), "{:?}", c.sing());
+    assert!(until(8.0, || c.sing().stage == SingStage::Unsplit), "{:?}", c.sing());
+    assert!(c.sing().note.contains("couldn't be split"), "{:?}", c.sing().note);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(c.sing().stage, SingStage::Unsplit);
+    assert_eq!(started(&fake).len(), 1, "it tried again by itself");
+    // the button is for trying again
+    c.sing_split();
+    assert!(until(2.0, || c.sing().stage == SingStage::Splitting), "{:?}", c.sing());
+    assert!(until(5.0, || started(&fake).len() == 2));
+    c.sing_close();
+    c.quit();
+}
+
+/// Next while singing: Sing goes on with the next song, the guide voice left where it was put; a recording is kept.
+#[test]
+fn sing_goes_on_with_the_next_song() {
+    let _l = setup();
+    let (a, b) = (wav("sing-a", 20.0), wav("sing-b", 20.0));
+    for t in [&a, &b] {
+        make_parts(t, &["music", "vocals"], 20);
+    }
+    let (c, _fake, rx, list) = with_list("sing next", vec![a.clone(), b.clone()]);
+    let mut m = c.mic_settings();
+    m.headphones = Some(true);
+    c.set_mic_settings(m);
+    tone_mic(&c);
+    c.play_from(list, 0, &a.key());
+    assert!(until(4.0, || c.now().playing), "never got going");
+    c.sing_open();
+    assert!(until(20.0, || c.sing().stage == SingStage::Singing && c.sing_frame().level > 0.05), "{:?}", c.sing());
+    c.sing_guide_voice(0.4);
+    assert!(until(2.0, || gain(&c, "vocals") == 0.4), "{:?}", c.now().mix.parts);
+    c.sing_record(true);
+    assert!(until(2.0, || c.sing().recording), "{:?}", c.sing());
+    std::thread::sleep(Duration::from_millis(1500));
+    c.skip(1);
+    assert!(until(5.0, || c.sing().song.as_ref().is_some_and(|s| s.key() == b.key())), "{:?}", c.sing());
+    assert!(!c.sing().recording, "the next song isn't being recorded");
+    assert_eq!(gain(&c, "vocals"), 0.4);
+    assert!(toasts_for(&c, &rx, 2.0).iter().any(|t| t.starts_with("Recording kept: ")));
+    assert!(c.sing_recordings().iter().any(|r| r.key == a.key()));
     c.quit();
 }

@@ -199,6 +199,51 @@ public class BarFitTests
 
     [Fact]
     public void A1400BarKeepsTheSliderInstead() => Assert.False(BarFit.Quality(1336));
+
+    // Sing's button (#1758) never takes the slider's, the heart's or the quality's room
+    [Fact]
+    public void SingComesWhereTheWholeSliderStaysToo()
+    {
+        Assert.False(BarFit.Sing(1336));
+        Assert.True(BarFit.Sing(1856));
+        for (var inner = 400.0; inner < 3000; inner += 10)
+        {
+            if (!BarFit.Sing(inner)) continue;
+            Assert.Equal(120, BarFit.Volume(inner));
+            var pill = BarFit.Quality(inner) ? BarFit.PillWidth(inner) + BarFit.PillGap : 0;
+            Assert.True(BarFit.EndWithoutSlider + BarFit.SingButton + BarFit.Slider + pill <= BarFit.Side(inner));
+            if (BarFit.Quality(inner)) Assert.InRange(BarFit.PillWidth(inner), 150, 200);
+        }
+    }
+}
+
+/// <summary>Sing's pitch lane (#1758).</summary>
+public class SingLaneTests
+{
+    [Fact]
+    public void NowIsThreeSecondsIn()
+    {
+        var l = SingLane.Of(20, 60, 72, 700, 120, calm: false);
+        Assert.Equal(300, l.X(20), 6);
+        Assert.Equal(120, l.Y(60), 6);
+        Assert.Equal(0, l.Y(72), 6);
+        Assert.True(l.Shows(17) && l.Shows(24) && !l.Shows(16.9));
+    }
+
+    [Fact]
+    public void WithAnimationsOffItTurnsAPage()
+    {
+        Assert.Equal(14, SingLane.Of(15, 60, 72, 700, 120, calm: true).From);
+        Assert.Equal(14, SingLane.Of(20.9, 60, 72, 700, 120, calm: true).From);
+        Assert.Equal(21, SingLane.Of(21, 60, 72, 700, 120, calm: true).From);
+    }
+
+    [Fact]
+    public void ASmallWindowHasSmallerWords()
+    {
+        Assert.True(SingLane.Sizes(460, 600).Now < SingLane.Sizes(1000, 700).Now);
+        Assert.True(SingLane.Sizes(1000, 700).Now < SingLane.Sizes(1800, 900).Now);
+    }
 }
 
 /// <summary>Now Playing's art: the square cover, or a video wider (16:9, as the GTK app's) within the room it has.</summary>
