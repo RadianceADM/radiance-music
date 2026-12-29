@@ -5,6 +5,7 @@
 // 48 kHz hi.flac, short.wav under a second, bad.mp3 not audio). DESKTOP: spleeter.rs' own parts of
 // SONG (engine's the_real_split_dumped). ONLY=main|formats|isolation runs one suite.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { base, choose, folders, launch, metaOf, open, server } from "./lib.mjs";
 
@@ -12,6 +13,8 @@ const { SONG, CLIPS, DESKTOP, ONLY } = process.env;
 const out = path.resolve(path.dirname(new URL(import.meta.url).pathname), "out");
 fs.mkdirSync(out, { recursive: true });
 const clip = (n) => path.join(CLIPS, n);
+// the split takes four threads, or as many cores as this run has (taskset)
+const THREADS = Math.min(4, os.availableParallelism());
 let checks = 0;
 const check = (ok, what) => {
   if (!ok) throw new Error(`FAIL: ${what}`);
@@ -123,7 +126,7 @@ async function main(browser) {
   const meta = await metaOf(page, path.basename(SONG));
   console.log(`     ${JSON.stringify(meta)}`);
   check(meta && meta.decoder === "radiance-web", "FLAC is read by radiance-web, a piece at a time");
-  check(meta.provider === "wasm" && meta.threads === 4, "WASM with 4 threads here");
+  check(meta.provider === "wasm" && meta.threads === THREADS, `WASM with ${THREADS} threads here`);
   check(new Set(seen.filter((v) => v > 0 && v < 1)).size > 5, "progress moves as it goes");
   const gap = await page.evaluate(() => window.__gap);
   check(gap < 500, `the page stays responsive (longest frame gap ${gap.toFixed(0)} ms)`);
@@ -271,7 +274,7 @@ async function isolation(browser) {
   await app.setInputFiles("#file", clip("clip.wav"));
   await app.waitForSelector("body[data-from]", { state: "attached", timeout: 600_000 });
   const meta = await metaOf(app, "clip.wav");
-  check(meta.threads === 4, `and splits there on ${meta.threads} threads`);
+  check(meta.threads === THREADS, `and splits there on ${meta.threads} threads`);
   await context.close();
   s.close();
   other.close();

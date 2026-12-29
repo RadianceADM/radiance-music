@@ -1,13 +1,15 @@
-# The public web version (card #1816), stage 1
+# The public web version (card #1816)
 
-Static files, no server logic. Open a song from this device, split it into Music and Vocals in the
-browser, mix the two, and find it again in the browser's storage. Nothing is uploaded.
+Static files, no server logic: the desktop's screens in the browser. Add songs from this device, play,
+split and mix them; the library stays in the browser and nothing is uploaded.
 
 ## Build and run (on ribs02, never a laptop)
 
     export CARGO_TARGET_DIR=$PWD/target
     bash site/build.sh        # site/pkg/ (our WASM) and site/vendor/ort/ (onnxruntime-web)
-    node site/serve.mjs 8080
+    node site/serve.mjs 8080   # the stage 1 test page (site/index.html)
+
+build.sh ends with the app in `site/dist/`: static files that work under any base path.
 
 ## The models
 
@@ -27,9 +29,28 @@ Without headers the page works, on one WASM thread. Threads need cross-origin is
     Cross-Origin-Opener-Policy: same-origin
     Cross-Origin-Embedder-Policy: require-corp
 
-A page isolated this way can't show AdSense's frames. See card #1816 for how ads and threads can share a site.
+A page isolated this way can't show AdSense's frames, so the app's page carries neither: only `engine/`
+(the splitter's frame) is served with `Document-Isolation-Policy: isolate-and-credentialless`
+(`dist/engine/.htaccess`). Without it the split runs on one thread.
 
-## How it is made
+## The app (`app/`)
+
+React, TypeScript, Vite, Tailwind, UI SDK. The words and rules the desktop has (queue, song menu,
+library lists, mix, effects) come from `core/` through WASM (`web/src/site.rs`), not rewritten here.
+
+| Where | What |
+|---|---|
+| `app/src/library.ts`, `db.ts`, `tags.ts` | the library in IndexedDB; a song is the SHA-256 of its file |
+| `app/src/player.ts`, `audio.ts` | the queue, the voices, the split queue; the sound |
+| `app/src/splitter.ts`, `app/public/engine/` | the splitter's own frame and the player's worklet |
+| `app/src/ui/`, `app/src/pages/` | the screens |
+| `app/src/strings.ts` | every string the desktop's core doesn't have |
+| `sw.template.js`, `vite.config.ts` | the service worker (this site's own files, by version) |
+
+`[data-ad-slot]` marks where an ad may go later (Home and library pages only). They are empty and
+hidden, and nothing is loaded.
+
+## Stage 1's parts
 
 | File | What |
 |---|---|
@@ -40,5 +61,11 @@ A page isolated this way can't show AdSense's frames. See card #1816 for how ads
 
 ## Tests
 
-`e2e/run.mjs` (end to end) and `e2e/measure.mjs` (split time, peak memory); what they need is at
-the top of each. The Rust: `cargo test -p radiance-core -p radiance-web -p radiance-engine`.
+All on ribs02, after build.sh:
+
+    (cd site && bun run typecheck && bun run test)   # store, tags, queue wiring (the real core)
+    site/e2e/run-app.sh                              # the app in a browser, offline and axe included
+    node site/e2e/run.mjs                            # the splitter against the desktop's parts
+
+`e2e/shots.mjs` screenshots every screen at four widths; `e2e/measure.mjs` measures split time and
+memory. What each needs is at its top. The Rust: `cargo test -p radiance-core -p radiance-web -p radiance-engine`.
