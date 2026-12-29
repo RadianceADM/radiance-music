@@ -5,7 +5,7 @@ import "./sing.css";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/react/popover";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
-import { AudioLines, Check, ChevronLeft, Disc, Headphones, KeyRound, Mic, Minus, Plus, RotateCw, Save, Scissors, Settings2, Speaker, Square, UserRound, Volume2, Waves } from "lucide-react";
+import { AudioLines, Check, ChevronLeft, Disc, Headphones, KeyRound, Mic, Minus, Plus, RotateCw, Save, Scissors, Settings2, Speaker, Square, UserRound, Volume2, Waves, HeadphoneOff } from "lucide-react";
 import { useApp } from "../app";
 import { wasm } from "../core";
 import { t } from "../strings";
@@ -237,7 +237,7 @@ function Banner() {
           {sing.micError ? (
             <button type="button" className="btn small" onClick={() => void sing.startMic()}><RotateCw aria-hidden="true" />{w.tryAgain}</button>
           ) : (
-            sing.late && <button type="button" className="btn small" onClick={() => sing.useMonitor()}><Headphones aria-hidden="true" />{w.useMonitor}</button>
+            sing.late && <button type="button" className="btn small" onClick={() => sing.useMonitor()}>{sing.interfaceMic ? <Headphones aria-hidden="true" /> : <HeadphoneOff aria-hidden="true" />}{sing.interfaceMic ? w.useMonitor : w.hearOff}</button>
           )}
         </div>
       )}

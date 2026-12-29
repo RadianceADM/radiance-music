@@ -5,7 +5,7 @@
 import { toast } from "../ui/notify";
 import { parseRoute, type App } from "../app";
 import { wasm } from "../core";
-import { w } from "./words";
+import { isInterface, w } from "./words";
 
 export type Stage = "closed" | "asking" | "unsplit" | "splitting" | "singing";
 
@@ -114,7 +114,12 @@ export class Sing {
 
   /** The banner's words ("": none). */
   get say() {
-    return wasm.singSay(this.howl, this.noMic, this.lost, this.late);
+    const said = wasm.singSay(this.howl, this.noMic, this.lost, this.late);
+    // the core's late words are about an interface's monitor: most people here have none
+    return this.late && !this.interfaceMic && said === wasm.singSay(false, false, false, true) ? w.lateWeb : said;
+  }
+  get interfaceMic() {
+    return isInterface(this.stream?.getAudioTracks()[0]?.label ?? "", this.mic.channel);
   }
   get late() {
     return this.mic.hearMyself && this.micOn && this.measured > LATE_MS;
@@ -461,10 +466,11 @@ export class Sing {
     this.changed();
   }
 
-  /** The late output's way out: the interface's own monitor. */
+  /** The late output's way out: Hear Myself off (an interface then monitors by itself). */
   useMonitor() {
+    const own = this.interfaceMic;
     this.set({ hearMyself: false });
-    toast(w.monitorToast);
+    toast(own ? w.monitorToast : w.hearOffToast);
   }
 
   pickKey(root: number, minor: boolean) {

@@ -21,6 +21,9 @@ export const w = {
   speakers: "Speakers",
   headphones: "Headphones",
   useMonitor: "Use the Interface's Monitor",
+  lateWeb: "Your voice comes back a little late in a browser. Turn Hear Myself off if it throws you off.",
+  hearOff: "Turn Hear Myself Off",
+  hearOffToast: "Hear Myself is off. Your voice still goes into recordings.",
   monitorToast: "Hear Myself is off: turn the interface's Direct Monitor on to hear your voice",
   insecure: "The microphone works only on a secure page. Open this site by its https address.",
   denied: "The microphone is blocked. Allow it for this site in your browser's settings, then tap Try Again.",
@@ -61,6 +64,7 @@ export const w = {
   whereHear: "Where You Hear It", whereHearHint: "The song and your voice go out together here while you sing.",
   output: "Output", outputHint: "Automatic: the system's own output",
   noOutputs: "This browser plays to the system's output. Choose it in your system's sound settings.",
+  hearHintWeb: "Your voice through the app, with auto-tune and reverb. Off: you don't hear yourself through this site; auto-tune and reverb go into the recording only.",
   hearHint: "Your voice through the app, with auto-tune and reverb. Off: the interface's own Direct Monitor (no delay at all); auto-tune and reverb go into the recording only.",
   listening: "Listening On", listeningHint: "On speakers, keep Hear Myself off", askMe: "Ask me",
   delay: "Delay", measured: "Measured Delay", notMeasured: "Measured when you sing or test", ms: (n: number) => `${n} ms, mic to ear, as this browser reports it`,
@@ -68,3 +72,7 @@ export const w = {
   test: "Test", testHint: "Hear yourself for 5 seconds, as Sing will sound",
   testBusy: "Sing has the mic now: you hear yourself already",
 };
+
+/** Whether the mic is plugged into an audio interface, which has a monitor of its own: its name
+ * says so, or its second input was picked. A laptop's or a headset's mic has no Direct Monitor. */
+export const isInterface = (label: string, channel: number) => channel > 0 || /scarlett|focusrite|clarett|behringer|u-?phoria|umc ?\d|audient|\bmotu\b|steinberg|\bur ?\d\d|presonus|audiobox|m-audio|m-track|komplete audio|universal audio|apollo (twin|solo)|\bssl ?\d|rubix|audio interface/i.test(label);

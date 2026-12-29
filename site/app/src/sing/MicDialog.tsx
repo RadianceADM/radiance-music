@@ -7,7 +7,7 @@ import { useApp } from "../app";
 import { Range } from "../ui/common";
 import { Frame } from "../ui/Dialogs";
 import { useSing } from "./useSing";
-import { w } from "./words";
+import { isInterface, w } from "./words";
 
 function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: ReactNode }) {
   return (
@@ -66,7 +66,7 @@ export default function MicDialog() {
       ) : (
         <p className="caption">{w.noOutputs}</p>
       )}
-      <Field id="mic-hear" label={w.hear} hint={w.hearHint}>
+      <Field id="mic-hear" label={w.hear} hint={sing.interfaceMic || isInterface(inputs.find((d) => d.deviceId === m.input)?.label ?? "", m.channel) ? w.hearHint : w.hearHintWeb}>
         <Switch id="mic-hear" className="switch" aria-label={w.hear} checked={m.hearMyself} onCheckedChange={(hearMyself) => sing.set({ hearMyself })}>
           <SwitchThumb className="switch-thumb" />
         </Switch>
