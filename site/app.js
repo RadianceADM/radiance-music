@@ -105,8 +105,7 @@ function splitFile(file, key, mine) {
 
 async function open(file) {
   const mine = ++turn;
-  const half = current?.key === undefined ? null : current.key;
-  cancelSplit(half);
+  cancelSplit();
   pause();
   current = null;
   $("player").hidden = true;
@@ -119,7 +118,7 @@ async function open(file) {
     let song = await saved(key);
     const from = song ? "storage" : "split";
     if (!song) {
-      await navigator.storage.persist?.();
+      navigator.storage.persist?.().catch(() => {}); // not waited for: a browser may ask first
       await remove(key); // what a split that was stopped left behind
       working(true);
       $("cancel").dataset.key = key;
@@ -136,7 +135,8 @@ async function open(file) {
   } catch (e) {
     if (mine !== turn) return;
     stopWorker();
-    if (key) await remove(key).catch(() => {});
+    // half-written parts go; finished ones stay, whatever failed after them
+    if (key && !(await saved(key))) await remove(key).catch(() => {});
     status(e.message, "error");
   }
 }
