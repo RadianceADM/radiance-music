@@ -6,7 +6,8 @@
 //! the voice and how much the rest; the shares (squared, so they add up to 1) shape the song's own
 //! spectrum into Vocals and Music, the higher bins taking each frame's average share. Vocals and
 //! Music add up to the song. Block by block from reading to writing: a song is never held whole
-//! (a mix can be an hour; the app plays music meanwhile).
+//! (a mix can be an hour; the app plays music meanwhile). The signal processing is core's
+//! (radiance_core::spleeter), shared with the web player.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -14,178 +15,14 @@ use std::sync::Mutex;
 use ort::environment::Environment;
 use ort::session::{builder::GraphOptimizationLevel, Session};
 use ort::value::Tensor;
-use realfft::num_complex::Complex32;
-use realfft::RealFftPlanner;
+
+pub use radiance_core::spleeter::{frames, separate, shares, Emit, Feed, Run, F, H, N, T};
 
 use crate::audio_io::{OggWriter, Reader, RATE};
 
 /// The two models' files (in two_part.rs' folder).
 pub const VOCALS: &str = "vocals.fp16.onnx";
 pub const MUSIC: &str = "accompaniment.fp16.onnx";
-
-/// A frame's length and the step between frames (samples).
-pub const N: usize = 4096;
-pub const H: usize = 1024;
-/// The bins the models see, and the frames they see at once.
-pub const F: usize = 1024;
-pub const T: usize = 512;
-const BINS: usize = N / 2 + 1;
-const EPS: f32 = 1e-10;
-
-/// The periodic Hann window.
-fn window() -> Vec<f32> {
-    (0..N).map(|i| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / N as f64).cos() as f32).collect()
-}
-
-/// How many frames a channel of `n` samples has (padded with a frame before and a frame and a
-/// step after, as Spleeter pads it).
-pub fn frames(n: usize) -> usize {
-    1 + (n + 2 * N + H - N) / H
-}
-
-/// What the models answer for one block of frames: given the loudness `mag`
-/// (2 channels × [T] frames × [F] bins, in that order), the voice's and the rest's (same shape).
-pub type Run<'a> = dyn FnMut(&[f32]) -> Result<(Vec<f32>, Vec<f32>), String> + 'a;
-/// The song's next piece (interleaved stereo); empty at its end.
-pub type Feed<'a> = dyn FnMut() -> Result<Vec<f32>, String> + 'a;
-/// The parts as they're ready, in order: (vocals, music), interleaved stereo, the same length.
-pub type Emit<'a> = dyn FnMut(&[f32], &[f32]) -> Result<(), String> + 'a;
-
-/// Splits the song `feed` gives into Vocals and Music, given to `emit` as they're ready; `run`
-/// is the models; `report` hears how many samples (each channel) are done. The song's length.
-pub fn separate(feed: &mut Feed, run: &mut Run, emit: &mut Emit, report: &dyn Fn(usize)) -> Result<usize, String> {
-    let win = window();
-    let mut planner = RealFftPlanner::<f32>::new();
-    let fwd = planner.plan_fft_forward(N);
-    let inv = planner.plan_fft_inverse(N);
-    let mut frame_in = fwd.make_input_vec();
-    let mut frame_out = inv.make_output_vec();
-    let mut bins = fwd.make_output_vec();
-    // the song as it comes: each channel from song sample `base` on; its length once it ended
-    let mut song: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
-    let mut base = 0usize;
-    let mut ended: Option<usize> = None;
-    // the parts' sums ([vocals, music][channel]) from padded position `out_base` on (padded = song + N)
-    let mut acc: [[Vec<f32>; 2]; 2] = Default::default();
-    let mut out_base = 0usize;
-    let mut emitted = 0usize;
-    let mut spec = vec![Complex32::new(0.0, 0.0); 2 * T * BINS];
-    let mut mag = vec![0f32; 2 * T * F];
-    for b in 0.. {
-        let t0 = b * T;
-        // the block's last frame reads the song up to (its start) samples in
-        let need = (t0 + T - 1) * H;
-        while ended.is_none() && base + song[0].len() < need {
-            let piece = feed()?;
-            if piece.is_empty() {
-                ended = Some(base + song[0].len());
-                break;
-            }
-            for f in piece.chunks_exact(2) {
-                song[0].push(f[0]);
-                song[1].push(f[1]);
-            }
-        }
-        let total = ended.map(frames);
-        if total.is_some_and(|fr| t0 >= fr) {
-            break;
-        }
-        let count = total.map_or(T, |fr| (fr - t0).min(T));
-        // the block's spectrum and loudness (frames past the song's end stay silent, as Spleeter pads them)
-        spec.iter_mut().for_each(|c| *c = Complex32::new(0.0, 0.0));
-        mag.iter_mut().for_each(|m| *m = 0.0);
-        for ch in 0..2 {
-            for k in 0..count {
-                let start = (t0 + k) * H; // padded; the song's sample i is padded i + N
-                for (i, x) in frame_in.iter_mut().enumerate() {
-                    let at = (start + i).checked_sub(N).filter(|s| *s >= base && *s < base + song[ch].len());
-                    *x = at.map_or(0.0, |s| song[ch][s - base]) * win[i];
-                }
-                fwd.process(&mut frame_in, &mut bins).map_err(|e| e.to_string())?;
-                let at = (ch * T + k) * BINS;
-                spec[at..at + BINS].copy_from_slice(&bins);
-                for f in 0..F {
-                    mag[(ch * T + k) * F + f] = bins[f].norm();
-                }
-            }
-        }
-        let (yv, ya) = run(&mag)?;
-        if yv.len() != mag.len() || ya.len() != mag.len() {
-            return Err(format!("the model answered {} and {} values, not {}", yv.len(), ya.len(), mag.len()));
-        }
-        // each frame's two parts, back into sound, added up where the frames overlap
-        let end = (t0 + count - 1) * H + N - out_base;
-        for part in acc.iter_mut() {
-            for c in part.iter_mut() {
-                if c.len() < end {
-                    c.resize(end, 0.0);
-                }
-            }
-        }
-        for ch in 0..2 {
-            for k in 0..count {
-                let (mv, ma) = shares(&yv[(ch * T + k) * F..][..F], &ya[(ch * T + k) * F..][..F]);
-                let at = (ch * T + k) * BINS;
-                let from = (t0 + k) * H - out_base;
-                for (part, mask) in [&mv, &ma].into_iter().enumerate() {
-                    let rest = mask.iter().sum::<f32>() / F as f32;
-                    for (f, s) in bins.iter_mut().enumerate() {
-                        *s = spec[at + f] * if f < F { mask[f] } else { rest };
-                    }
-                    // (the first and last bins of a real signal's spectrum have no imaginary part)
-                    bins[0].im = 0.0;
-                    bins[BINS - 1].im = 0.0;
-                    inv.process(&mut bins, &mut frame_out).map_err(|e| e.to_string())?;
-                    let out = &mut acc[part][ch][from..from + N];
-                    for i in 0..N {
-                        out[i] += frame_out[i] / N as f32 * win[i];
-                    }
-                }
-            }
-        }
-        // what no later frame touches is done: given out, then let go of
-        let last = total.is_some_and(|fr| t0 + count >= fr);
-        let done = if last { (t0 + count - 1) * H + N } else { (t0 + count) * H };
-        let upto = ended.map_or(done - N, |n| (done - N).min(n));
-        if upto > emitted {
-            let (mut v, mut m) = (Vec::with_capacity(2 * (upto - emitted)), Vec::with_capacity(2 * (upto - emitted)));
-            for i in emitted..upto {
-                let p = i + N;
-                // the window's square, summed over the frames that cover this sample
-                let lo = (p + 1).saturating_sub(N).div_ceil(H);
-                let hi = (p / H).min(t0 + count - 1);
-                let w: f32 = (lo..=hi).map(|t| win[p - t * H] * win[p - t * H]).sum::<f32>().max(1e-8);
-                for ch in 0..2 {
-                    v.push(acc[0][ch][p - out_base] / w);
-                    m.push(acc[1][ch][p - out_base] / w);
-                }
-            }
-            emit(&v, &m)?;
-            let gone = upto + N - out_base;
-            for part in acc.iter_mut() {
-                for c in part.iter_mut() {
-                    c.drain(..gone.min(c.len()));
-                }
-            }
-            out_base += gone;
-            emitted = upto;
-        }
-        // the song before the next block's first frame is let go of
-        let keep = ((t0 + T) * H).saturating_sub(N);
-        if keep > base {
-            let gone = (keep - base).min(song[0].len());
-            for c in song.iter_mut() {
-                c.drain(..gone);
-            }
-            base += gone;
-        }
-        report(emitted);
-        if last {
-            break;
-        }
-    }
-    Ok(ended.unwrap_or(emitted))
-}
 
 /// ONNX Runtime allows one environment per program: made at the first split that works, kept.
 static ENV: Mutex<Option<&'static Environment>> = Mutex::new(None);
@@ -287,18 +124,6 @@ pub fn split(runtime: &Path, models: &Path, song: &Path, out: &Path, threads: us
     music.finish()?;
     report(1.0);
     Ok(vec!["vocals.ogg".into(), "music.ogg".into()])
-}
-
-/// Each bin's share of the voice and of the rest, from the models' two answers: squared, so
-/// the two shares add up to 1.
-pub fn shares(yv: &[f32], ya: &[f32]) -> (Vec<f32>, Vec<f32>) {
-    yv.iter()
-        .zip(ya)
-        .map(|(v, a)| {
-            let den = v * v + a * a + EPS;
-            ((v * v + EPS / 2.0) / den, (a * a + EPS / 2.0) / den)
-        })
-        .unzip()
 }
 
 #[cfg(test)]
@@ -495,5 +320,30 @@ mod tests {
             eprintln!("vocals {dv:.1} dB, music {dm:.1} dB from the reference");
             assert!(dv > 30.0 && dm > 30.0, "vocals {dv:.1} dB, music {dm:.1} dB");
         }
+    }
+
+    /// The desktop's parts of a song, raw, for the web player's comparison (card #1816):
+    /// RADIANCE_SPLEETER_CHECK=DIR as above, RADIANCE_SPLEETER_SONG=FILE and
+    /// RADIANCE_SPLEETER_DUMP=OUTDIR get vocals.f32 and music.f32 (interleaved stereo).
+    #[test]
+    #[ignore]
+    fn the_real_split_dumped() {
+        let var = |n: &str| std::env::var_os(n).map(std::path::PathBuf::from);
+        let (Some(dir), Some(file), Some(out)) = (var("RADIANCE_SPLEETER_CHECK"), var("RADIANCE_SPLEETER_SONG"), var("RADIANCE_SPLEETER_DUMP")) else { return };
+        let runtime = ["libonnxruntime.so", "onnxruntime.dll"].iter().map(|n| dir.join(n)).find(|p| p.exists()).expect("the runtime");
+        let env = environment(&runtime).unwrap();
+        let (mut voice, mut rest) = (session(env, &dir.join(VOCALS), 4).unwrap(), session(env, &dir.join(MUSIC), 4).unwrap());
+        let mut reader = Reader::open(&file).unwrap();
+        let (mut v, mut m) = (Vec::new(), Vec::new());
+        let mut run = |mag: &[f32]| Ok((answer(&mut voice, mag)?, answer(&mut rest, mag)?));
+        let mut emit = |a: &[f32], b: &[f32]| {
+            v.extend(a.iter().flat_map(|s| s.to_le_bytes()));
+            m.extend(b.iter().flat_map(|s| s.to_le_bytes()));
+            Ok(())
+        };
+        separate(&mut || reader.next(), &mut run, &mut emit, &|_| {}).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("vocals.f32"), v).unwrap();
+        std::fs::write(out.join("music.f32"), m).unwrap();
     }
 }

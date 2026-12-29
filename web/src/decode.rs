@@ -118,6 +118,11 @@ impl PartDecoder {
         self.duration
     }
 
+    /// The part's own sample rate (44 100 unless it is resampled on the way out).
+    pub fn source_hz(&self) -> u32 {
+        self.in_hz
+    }
+
     /// Append up to `frames` interleaved stereo frames at 44 100 Hz to `out`.
     pub fn fill(&mut self, out: &mut Vec<f32>, frames: usize) -> Fill {
         let mut last = Step::Data;
@@ -372,6 +377,8 @@ mod tests {
 
     #[test]
     fn a_48_khz_part_comes_out_at_44_1() {
+        assert_eq!(open("tone48.flac", "flac").source_hz(), 48_000);
+        assert_eq!(open("tone.flac", "flac").source_hz(), OUT_HZ);
         let pcm = decode_all(&mut open("tone48.flac", "flac"));
         let frames = pcm.len() / 2;
         assert!(frames.abs_diff(88_200) <= 2048, "{frames} frames");

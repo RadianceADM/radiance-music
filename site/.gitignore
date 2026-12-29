@@ -1,0 +1,8 @@
+# built by build.sh
+/pkg/
+/vendor/
+node_modules/
+# the two Spleeter models, never committed (README.md says where they come from)
+/models/
+# what the end-to-end run writes
+/e2e/out/

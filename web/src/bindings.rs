@@ -85,6 +85,12 @@ impl WebDecoder {
         self.0.seek(secs).map_err(err)
     }
 
+    /// The part's own sample rate, before any resampling to 44 100 Hz.
+    #[wasm_bindgen(js_name = sourceHz)]
+    pub fn source_hz(&self) -> u32 {
+        self.0.source_hz()
+    }
+
     /// Seconds, or NaN when the part doesn't say.
     pub fn duration(&self) -> f64 {
         self.0.duration().unwrap_or(f64::NAN)

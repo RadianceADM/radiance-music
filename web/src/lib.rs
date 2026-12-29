@@ -10,3 +10,6 @@ pub mod source;
 
 #[cfg(target_arch = "wasm32")]
 pub mod bindings;
+#[cfg(all(target_arch = "wasm32", feature = "split"))]
+pub mod split_bindings;
+pub mod pcm;

@@ -17,3 +17,5 @@ serde_yaml = "0.9"
 sha2 = "0.10"
 # track::whole: accents taken off (NFD), as the phone matches a server's copy
 unicode-normalization = "0.1"
+# spleeter.rs: the two-part split's spectra (pure Rust)
+realfft = "3.5"

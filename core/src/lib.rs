@@ -20,6 +20,7 @@ pub mod sing;
 pub mod suggest;
 pub mod dsp;
 pub mod karaoke;
+pub mod spleeter;
 pub mod split_queue;
 pub mod track;
 pub mod trouble;

@@ -1,0 +1,16 @@
+{
+  "name": "radiance-music-site",
+  "private": true,
+  "type": "module",
+  "description": "Radiance Music's public web version: static files only (card #1816)",
+  "scripts": {
+    "serve": "node serve.mjs",
+    "e2e": "node e2e/run.mjs"
+  },
+  "dependencies": {
+    "onnxruntime-web": "1.31.1"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.1"
+  }
+}
