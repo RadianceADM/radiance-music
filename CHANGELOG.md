@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.7.27 — 2026-12-30
 
-- **Online now:** Radiance Music counts how many copies are open: the kind of device, the version and a random code that changes every day. Nothing about you or your music.
+- **Online now:** Radiance Music now tells our server that a copy is open, only to count how many are open. It sends the kind of device, the version and a random code that changes every day: no name, no song, no account. A copy run straight from a source build sends nothing.
 
 ## v0.7.26 — 2026-12-20
 

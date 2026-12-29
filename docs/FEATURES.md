@@ -4,7 +4,7 @@ The same features on the computer (Linux and Windows) and the phone (Android). T
 screens are made for a phone, so they look and work differently; this list is about what each
 one **can do**, not how it looks. Kept in step with every change (owner, 2026-11-02).
 
-As of: computer **0.7.26**, phone **1.2.3** (released versions). Built but not released yet:
+As of: computer **0.7.27**, phone **1.2.3** (released versions). Built but not released yet:
 marked 🔜.
 
 ✅ has it · ❌ missing (a gap to close) · ➖ not needed there (the platform does it its own way)
@@ -126,6 +126,7 @@ marked 🔜.
 | Start screen with first-open setup and progress | ✅ | ✅ | ✅ | ✅ | ❌ | the beta: the sunrise holds while splitting gets ready, offline it offers Try Again or Open Radiance Music Now |
 | Looks: Stone, True Black | ✅ | ✅ | Windows' light/dark | ✅ | 🔜 | |
 | Offline sign, things retry when back online | ✅ | ✅ | ✅ | ✅ | 🔜 | |
+| Counted as open ("Online now": the kind of device, the version and a daily random code; no name, song or account) | ✅ | ✅ | ✅ | ✅ | ❌ | computer 0.7.27, phone 1.4.1 (card #1815); a copy run straight from a source build (phone: a debug build) sends nothing |
 | Report a problem: link to GitHub Issues | ✅ | ✅ | ✅ | ✅ | ➖ | iPhone: closed source, so Email us instead |
 | Email us from the app | ❌ | ❌ | ❌ | ✅ | 🔜 | the computer shows the address only in the README |
 | Report a Problem with the app's log (names removed) | ✅ | ✅ | ✅ | 🔜 | ❌ | computer since 0.7.15; the phone's comes with 0.5.16 |
