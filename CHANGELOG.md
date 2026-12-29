@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Online now:** Radiance Music counts how many copies are open: the kind of device, the version and a random code that changes every day. Nothing about you or your music.
+
 ## v0.7.26 — 2026-12-20
 
 - **Sing: karaoke with your own mic (Windows and Linux):** Sing (the microphone, in the player bar; on Windows in the sidebar too) turns the song's singer down and shows big lyrics, with the song's notes and your voice's line under them.

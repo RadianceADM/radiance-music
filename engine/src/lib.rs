@@ -33,6 +33,7 @@ pub mod lyrics;
 pub mod mix;
 pub mod one_copy;
 pub mod net;
+pub mod online;
 #[cfg(feature = "onnx-split")]
 pub mod onnx_split;
 pub mod player;

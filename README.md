@@ -6,7 +6,9 @@ cover, its lyrics and its music video. Then it's split, on your own computer, in
 other and vocals, for a live Mixer, karaoke (No vocals / Vocals only) and lyrics timed word by
 word.
 
-Everything happens on your computer. Nothing is uploaded, and there's no account or server.
+Everything happens on your computer. Your music isn't uploaded, and you need no account or server.
+Radiance Music counts how many copies are open: the kind of device, the version and a random code
+that changes every day. Nothing about you or your music.
 
 > **Open beta.** This is Radiance Music's first public version: it's new, some things may not work yet,
 > and it changes often. Tell us what breaks or what you'd like: [open an issue](https://github.com/RadianceADM/radiance-music/issues)

@@ -180,8 +180,8 @@ impl Install {
         }
     }
 
-    /// For the count of updates.
-    fn platform(&self) -> &'static str {
+    /// For the count of updates and of open copies (online.rs).
+    pub(crate) fn platform(&self) -> &'static str {
         match self {
             Install::Windows(_) | Install::Beta(_) => "windows",
             Install::Tarball => "linux",

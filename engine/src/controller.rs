@@ -1814,6 +1814,7 @@ impl Engine {
         } else if std::env::var_os("RADIANCE_SHOT").is_none() {
             self.bg(|| std::thread::sleep(update_after()), |e, ()| e.look_for_updates(false));
         }
+        crate::online::start(); // counted as open (online.rs), on its own thread
         self.rms_start(); // the joined servers: known to the player at once, their songs fetched quietly
         self.publish_splits();
         // five times a second: where the song is, the lines lit, and (every 5 s) where you are

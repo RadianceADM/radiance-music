@@ -1309,6 +1309,7 @@ fn main() -> glib::ExitCode {
         let ui = ui::Ui::build(app);
         watch::start(&ui.window);
         ui.window.present();
+        radiance_engine::online::start(); // counted as open, on its own thread (nothing for test runs)
         // RADIANCE_DEV_ACTS="play;voice:novocals;wait:3;next;mixer;shot:FILE;wait:40;shot:FILE;quit": a real run (it
         // plays, saves and splits, unlike a screenshot copy) acted out a step a second (checks on the build server)
         if let (None, Ok(acts)) = (&shot, std::env::var("RADIANCE_DEV_ACTS")) {
