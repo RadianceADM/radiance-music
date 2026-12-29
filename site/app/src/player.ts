@@ -40,6 +40,8 @@ export class Player {
   /** Ids split already. */
   split = new Set<string>();
   progress: SplitStage | null = null;
+  /** Sing's guide voice: the Vocals' gain while it's open (null: the Mixer's own). Never kept. */
+  guide: number | null = null;
   settings: Settings = { volume: 1, muted: false, voice: "song", gains: [1, 1], fx: FX_OFF, models: false };
   version = 0;
   onChange = () => {};
@@ -50,7 +52,7 @@ export class Player {
   private asked = new Set<string>();
   private allowing: Promise<boolean> | null = null;
 
-  constructor(private library: Library, private db: Db, private engine: Engine, private splitter: SplitPort, private splits: Splits, private ui: PlayerUi) {
+  constructor(private library: Library, private db: Db, public engine: Engine, private splitter: SplitPort, private splits: Splits, private ui: PlayerUi) {
     engine.onEnded = () => void this.ended();
     engine.onChange = () => this.changed();
   }
@@ -60,6 +62,13 @@ export class Player {
     this.onChange();
   }
 
+  /** Last time's song, shown but not started. */
+  get waiting() {
+    return this.cued !== null;
+  }
+  parts(id: string) {
+    return this.splits.get(id);
+  }
   get playing() {
     return this.engine.playing;
   }
@@ -293,8 +302,21 @@ export class Player {
 
   // --- the Mixer ---------------------------------------------------------------------------------
 
-  gains() {
+  private sliderGains() {
     return Array.from(this.sliders.gainsFor(PARTS));
+  }
+
+  /** What's heard: the Mixer's sliders, with Sing's guide voice over the Vocals. */
+  gains() {
+    const gains = this.sliderGains();
+    if (this.guide !== null) gains[1] = this.guide;
+    return gains;
+  }
+
+  setGuide(gain: number | null) {
+    this.guide = gain;
+    this.mix();
+    this.changed();
   }
 
   private mix() {
@@ -304,7 +326,7 @@ export class Player {
 
   private mixed() {
     this.settings.voice = this.sliders.voice() as Voice;
-    this.settings.gains = this.gains();
+    this.settings.gains = this.sliderGains();
     this.mix();
     this.changed();
     void this.saveSettings();
@@ -313,7 +335,8 @@ export class Player {
   setVoice(voice: Voice) {
     this.sliders.setVoice(voice);
     this.settings.voice = voice;
-    this.settings.gains = this.gains();
+    this.settings.gains = this.sliderGains();
+    if (this.guide !== null) this.guide = this.settings.gains[1];
     this.mix();
     this.changed();
     void this.saveSettings();
@@ -322,6 +345,7 @@ export class Player {
   }
 
   setGain(part: number, gain: number) {
+    if (part === 1 && this.guide !== null) return this.setGuide(gain); // Sing's guide voice
     this.sliders.set(PARTS[part], gain);
     this.mixed();
   }

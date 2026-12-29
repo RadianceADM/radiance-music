@@ -4,7 +4,7 @@ import { toast } from "@ui-sdk/react/toast";
 import { WebEngine, type Engine } from "./audio";
 import { Db } from "./db";
 import { AUDIO } from "./tags";
-import { Library } from "./library";
+import { bareName, Library } from "./library";
 import { Player, type Splits } from "./player";
 import { FrameSplitter, type SplitPort } from "./splitter";
 import { saved, remove } from "../../store.js";
@@ -34,6 +34,9 @@ export type Dialog =
   | { kind: "confirm"; title: string; body: string; action: string; done: (ok: boolean) => void }
   | { kind: "info"; id: string }
   | { kind: "lyrics"; id: string }
+  | { kind: "editLyrics"; id: string }
+  | { kind: "mic" }
+  | { kind: "recordings" }
   | { kind: "storage" }
   | { kind: "about" }
   | { kind: "shortcuts" };
@@ -58,15 +61,17 @@ export interface Ui {
   online: boolean;
   look: "black" | "stone";
   dropping: boolean;
+  /** Full screen: Now Playing alone, the player bar on the pointer's move. */
+  full: boolean;
 }
 
 export class App {
   version = 0;
-  ui: Ui = { route: parseRoute(location.hash), dialog: null, panel: false, panelTab: "queue", mixerOpen: false, search: "", adding: null, online: navigator.onLine, look: "black", dropping: false };
+  ui: Ui = { route: parseRoute(location.hash), dialog: null, panel: false, panelTab: "queue", mixerOpen: false, search: "", adding: null, online: navigator.onLine, look: "black", dropping: false, full: false };
   private listeners = new Set<() => void>();
   private stopAdding = false;
 
-  private constructor(public library: Library, public player: Player, private db: Db) {}
+  private constructor(public library: Library, public player: Player, public db: Db) {}
 
   static async create(base: URL, engine: Engine = new WebEngine(new URL("engine/", base)), splitter: SplitPort = new FrameSplitter(new URL("engine/split.html", base))) {
     const db = await Db.open();
@@ -102,6 +107,7 @@ export class App {
     addEventListener("hashchange", () => app.set({ route: parseRoute(location.hash) }));
     for (const on of ["online", "offline"]) addEventListener(on, () => app.set({ online: navigator.onLine }));
     addEventListener("pagehide", () => void player.save());
+    document.addEventListener("fullscreenchange", () => app.set({ full: !!document.fullscreenElement }));
     setInterval(() => player.playing && void player.save(), 5000);
     return app;
   }
@@ -147,10 +153,14 @@ export class App {
   /** Keeps every audio file of `files`; a .lrc beside one with the same name is its lyrics. */
   async add(files: File[]) {
     const lrc = new Map<string, File>();
-    const bare = (f: File) => f.name.replace(/\.[^.]+$/, "").toLowerCase();
+    const bare = (f: File) => bareName(f.name);
     for (const f of files) if (/\.lrc$/i.test(f.name)) lrc.set(bare(f), f);
     const audio = files.filter((f) => AUDIO.test(f.name) || f.type.startsWith("audio/"));
-    if (!audio.length) return void (files.length && toast(t.noAudio));
+    if (!audio.length) {
+      if (!lrc.size) return void (files.length && toast(t.noAudio));
+      const took = await this.library.addLyrics(lrc);
+      return void toast(took ? t.lyricsAdded(took) : t.lyricsNoSong);
+    }
     if (this.ui.adding) return void toast(t.adding(this.ui.adding.done + 1, this.ui.adding.of));
     this.stopAdding = false;
     void navigator.storage.persist?.().catch(() => false); // not waited for: a browser may ask first

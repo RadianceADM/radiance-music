@@ -1,7 +1,7 @@
 // Everything the person keeps here, in IndexedDB: songs' details, their files and covers,
 // playlists, plays and settings. The split parts are in OPFS (store.js).
 
-export const STORES = ["songs", "files", "covers", "thumbs", "playlists", "plays", "kv"] as const;
+export const STORES = ["songs", "files", "covers", "thumbs", "playlists", "plays", "kv", "takes"] as const;
 export type StoreName = (typeof STORES)[number];
 
 export const request = <T>(r: IDBRequest<T>) =>
@@ -21,9 +21,12 @@ export class Db {
   private constructor(private db: IDBDatabase) {}
 
   static async open(name = "radiance-music") {
-    const open = indexedDB.open(name, 1);
-    open.onupgradeneeded = () => {
+    const open = indexedDB.open(name, 2);
+    open.onupgradeneeded = (e) => {
       const db = open.result;
+      // Sing's recordings (version 2)
+      db.createObjectStore("takes", { keyPath: "n", autoIncrement: true });
+      if (e.oldVersion >= 1) return;
       db.createObjectStore("songs", { keyPath: "id" });
       db.createObjectStore("playlists", { keyPath: "id", autoIncrement: true });
       db.createObjectStore("plays", { keyPath: "n", autoIncrement: true });

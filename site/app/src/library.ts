@@ -55,6 +55,9 @@ export interface Probe {
 
 const HISTORY = 1000;
 
+/** A file's name without its extension, for pairing a song with its .lrc. */
+export const bareName = (name: string) => name.replace(/\.[^.]+$/, "").toLowerCase();
+
 export async function sha256(file: Blob) {
   const d = new wasm.WebDigest();
   for (let at = 0; at < file.size; at += 4 << 20) d.update(new Uint8Array(await file.slice(at, at + (4 << 20)).arrayBuffer()));
@@ -215,6 +218,26 @@ export class Library {
   }
   cover(id: string, small: boolean) {
     return small ? this.db.get<Blob>("thumbs", id).then((t) => t ?? this.db.get<Blob>("covers", id)) : this.db.get<Blob>("covers", id);
+  }
+
+  /** The person's own lyrics for a song (Edit Lyrics, or a .lrc added later). */
+  async setLyrics(id: string, lyrics: string) {
+    await this.save(id, { lyrics });
+    this.changed();
+  }
+
+  /** .lrc files added on their own: each goes to the songs whose file has its name. Lyrics typed
+   * by hand are never replaced. Answers how many songs took one. */
+  async addLyrics(files: Map<string, File>) {
+    let took = 0;
+    for (const s of this.songs.values()) {
+      const lrc = files.get(bareName(s.file));
+      if (!lrc || s.lyrics.startsWith("version:")) continue;
+      await this.save(s.id, { lyrics: await lrc.text() });
+      took++;
+    }
+    if (took) this.changed();
+    return took;
   }
 
   private async save(id: string, change: Partial<Song>) {

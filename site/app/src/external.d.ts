@@ -25,6 +25,7 @@ declare module "*/radiance_web.js" {
   export class WebLyrics {
     constructor(text: string, kind: string);
     lines(): [string, number][];
+    heads(): (string | undefined)[];
     plain(): string | undefined;
     lit(at: number): [number, number][];
   }
@@ -67,6 +68,27 @@ declare module "*/radiance_web.js" {
     now(): string | undefined;
     waiting(): string[];
   }
+  export class WebSung {
+    ready(guide: string, root: number, minor: boolean): void;
+    keyText(): string;
+    key(): Int32Array;
+    pickKey(root: number, minor: boolean): Int32Array;
+    transposeBy(d: number): number;
+    heard(t: number, midi: number): void;
+    tick(at: number): void;
+    score(): number;
+    sang(): boolean;
+    lastAt(): number;
+    sungThrough(): boolean;
+    startedOver(at: number): boolean;
+    lane(from: number, to: number): string;
+  }
+  export function lyricsRows(text: string): string;
+  export function lyricsSave(rows: string, track: string): string;
+  export function noteNames(): string[];
+  export function singSay(howl: boolean, noMic: boolean, lost: boolean, late: boolean): string;
+  export function recordingName(artist: string, title: string, stamp: string): string;
+  export function transposeDelay(rate: number): number;
   export function wordsJson(): string;
   export function say(name: string, text: string, n: number, m: number): string;
   export function shuffleIds(ids: string[], counts: string, seed: number): string[];

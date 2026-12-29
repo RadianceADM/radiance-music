@@ -10,17 +10,21 @@ class Effects extends AudioWorkletProcessor {
     super();
     this.memory = initSync({ module: options.processorOptions.wasm }).memory;
     this.fx = new WebFx(sampleRate, BLOCK);
-    this.on = false;
+    this.shaped = false;
+    this.semis = 0;
     this.port.onmessage = ({ data }) => {
-      this.fx.set(data.lowCut, data.highCut, data.reverb);
-      this.on = data.lowCut > 20.5 || data.highCut < 19999.5 || data.reverb >= 0.5;
+      if ("semis" in data) this.fx.transpose((this.semis = data.semis)); // Sing's
+      else {
+        this.fx.set(data.lowCut, data.highCut, data.reverb);
+        this.shaped = data.lowCut > 20.5 || data.highCut < 19999.5 || data.reverb >= 0.5;
+      }
     };
   }
 
   process(inputs, outputs) {
     const [left, right] = outputs[0];
     const [inLeft, inRight = inLeft] = inputs[0];
-    if (!this.on) {
+    if (!this.shaped && !this.semis) {
       if (inLeft) {
         left.set(inLeft);
         right.set(inRight);

@@ -38,7 +38,7 @@ function engine(): Plugin {
         .map((f) => path.relative(out, f).split(path.sep).join("/"))
         .filter((f) => !f.startsWith("engine/") && !f.endsWith(".wasm") && !/\.woff$/.test(f) && f !== "sw.js")
         // (the player's worklet is fetched past the service worker on some browsers: kept from the start)
-        .concat(["pkg/radiance_web_bg.wasm", "pkg/radiance_web.js", "app-worklet.js", "worklet.js", "polyfill.js"].map((f) => `engine/${f}`))
+        .concat(["pkg/radiance_web_bg.wasm", "pkg/radiance_web.js", "app-worklet.js", "worklet.js", "polyfill.js", "sing-worklet.js", "sing-worker.js"].map((f) => `engine/${f}`))
         .sort();
       const hash = createHash("sha256");
       for (const f of walk(out).filter((f) => !f.includes(`${path.sep}models${path.sep}`)).sort()) hash.update(path.relative(out, f)).update(fs.readFileSync(f));

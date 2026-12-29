@@ -31,6 +31,10 @@ export interface Engine {
   setVolume(volume: number): void;
   setFx(fx: Fx): void;
   powers(): number[] | null;
+  /** What Sing plugs into: the one context, and the song as it's heard (after transpose and effects). */
+  sing(): Promise<{ context: AudioContext; song: AudioNode }>;
+  /** Sing's transpose, in semitones (0: the song as it is). */
+  transpose(semis: number): void;
   onEnded: () => void;
   onChange: () => void;
 }
@@ -66,6 +70,7 @@ export class WebEngine implements Engine {
   private at = { frame: 0, time: 0 };
   private power: number[] | null = null;
   private wanted = false;
+  private semis = 0;
 
   constructor(private base: URL) {
     this.el.preload = "auto";
@@ -105,6 +110,7 @@ export class WebEngine implements Engine {
       partsGain.gain.value = 0;
       volume.gain.value = this.volume;
       effects.port.postMessage(this.fx);
+      effects.port.postMessage({ semis: this.semis });
       this.node = { context, file, parts, partsGain, effects, volume };
       return this.node;
     })().catch((e) => {
@@ -252,6 +258,17 @@ export class WebEngine implements Engine {
   setFx(fx: Fx) {
     this.fx = fx;
     this.node?.effects.port.postMessage(fx);
+  }
+
+  async sing() {
+    const node = await this.open();
+    await node.context.resume();
+    return { context: node.context, song: node.effects };
+  }
+
+  transpose(semis: number) {
+    this.semis = semis;
+    this.node?.effects.port.postMessage({ semis });
   }
 
   powers() {

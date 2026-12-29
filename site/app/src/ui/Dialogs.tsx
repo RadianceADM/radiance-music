@@ -1,12 +1,16 @@
-import { useEffect, useState } from "react";
+import { lazy, useEffect, useState } from "react";
 import { AlertDialog, AlertDialogClose, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@ui-sdk/react/alert-dialog";
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "@ui-sdk/react/dialog";
-import { Check, HardDrive, ShieldCheck, Trash2, X } from "lucide-react";
+import { Check, HardDrive, PenLine, ShieldCheck, Trash2, X } from "lucide-react";
 import { useApp, type App } from "../app";
-import { words } from "../core";
+import { wasm, words } from "../core";
 import { bytes, clock, t } from "../strings";
 
-function Frame({ app, title, children }: { app: App; title: string; children: React.ReactNode }) {
+const EditLyrics = lazy(() => import("./EditLyrics"));
+const MicDialog = lazy(() => import("../sing/MicDialog"));
+const Recordings = lazy(() => import("../sing/Recordings"));
+
+export function Frame({ app, title, children }: { app: App; title: string; children: React.ReactNode }) {
   return (
     <Dialog open onOpenChange={(open) => !open && app.set({ dialog: null })}>
       <DialogBackdrop className="backdrop" />
@@ -120,6 +124,9 @@ export function Dialogs() {
     );
   }
   if (d.kind === "name") return <Name app={app} dialog={d} />;
+  if (d.kind === "editLyrics") return <EditLyrics id={d.id} />;
+  if (d.kind === "mic") return <MicDialog />;
+  if (d.kind === "recordings") return <Recordings />;
   if (d.kind === "storage") return <Storage app={app} />;
   if (d.kind === "about") {
     return (
@@ -143,9 +150,15 @@ export function Dialogs() {
   const s = app.library.get(d.id);
   if (!s) return null;
   if (d.kind === "lyrics") {
+    const l = new wasm.WebLyrics(s.lyrics, "auto");
+    const text = l.plain() ?? l.lines().map(([line]) => line).join("\n");
     return (
       <Frame app={app} title={s.title}>
-        <p className="dialog-lyrics">{s.lyrics ? s.lyrics.replace(/^(\[[^\]]*\])+/gm, "") : t.noLyrics}</p>
+        <p className="dialog-lyrics">{text || t.noLyrics}</p>
+        <button type="button" className="btn" onClick={() => app.set({ dialog: { kind: "editLyrics", id: s.id } })}>
+          <PenLine aria-hidden="true" />
+          {t.edit}
+        </button>
       </Frame>
     );
   }

@@ -9,6 +9,7 @@ export interface Words {
   removeFromLibrary: string; removeFromLibraryBody: string; addToPlaylist: string; splitWaiting: string; splittingNow: string;
   splitDoneTitle: string; splitDoneBody: string; splittingTwo: string; fullUntilSplit: string; splitsTab: string;
   splittingNowHeading: string; nothingToSplit: string; showLyrics: string; tryAgain: string;
+  editLyrics: string; lyricsSaved: string; lyricsNotSaved: string;
 }
 
 export let words: Words;

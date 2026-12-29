@@ -2,7 +2,7 @@
 // press, the Menu key or a row's More button.
 import { Fragment } from "react";
 import { createMenuController, Menu, MenuContent, MenuItem, MenuSeparator, MenuSub, MenuSubContent, MenuSubTrigger } from "@ui-sdk/react/menu";
-import { ChevronRight, Disc3, Heart, HeartOff, Info, ListEnd, ListMinus, ListPlus, ListStart, MicVocal, Play, Scissors, Text, Trash2, User } from "lucide-react";
+import { ChevronRight, Disc3, Heart, HeartOff, Info, ListEnd, ListMinus, ListPlus, ListStart, MicVocal, PenLine, Play, Scissors, Text, Trash2, User } from "lucide-react";
 import { useApp, type App, type SongPlace } from "../app";
 import { say, words } from "../core";
 import { t } from "../strings";
@@ -11,7 +11,7 @@ export const songMenu = createMenuController<SongPlace>();
 
 const ICONS: Record<string, typeof Play> = {
   play: Play, playNext: ListStart, enqueue: ListEnd, unqueue: ListMinus, removeFromPlaylist: ListMinus, addToPlaylist: ListPlus, newPlaylist: ListPlus,
-  like: Heart, unlike: HeartOff, split: Scissors, goArtist: User, goAlbum: Disc3, lyrics: Text,
+  like: Heart, unlike: HeartOff, split: Scissors, goArtist: User, goAlbum: Disc3, lyrics: Text, editLyrics: PenLine,
 };
 
 export function newPlaylist(app: App, song?: string) {
@@ -50,6 +50,7 @@ function run(app: App, song: SongPlace, value: string) {
     app.set({ search: arg });
     app.go("search");
   } else if (action === "lyrics") app.set({ dialog: { kind: "lyrics", id } });
+  else if (action === "editLyrics") app.set({ dialog: { kind: "editLyrics", id } });
   else if (action === "info") app.set({ dialog: { kind: "info", id } });
   else if (action === "remove") void removeSong(app, id);
 }

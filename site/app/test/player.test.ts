@@ -43,6 +43,10 @@ class FakeEngine implements Engine {
   }
   setVolume() {}
   setFx() {}
+  sing(): never {
+    throw new Error("no audio here");
+  }
+  transpose() {}
   powers() {
     return null;
   }

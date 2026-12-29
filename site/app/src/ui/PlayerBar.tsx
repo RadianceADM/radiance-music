@@ -1,11 +1,12 @@
 // The player bar (the desktop's: song at the left, controls and seek in the middle, volume, like,
 // lyrics and queue at the right); on a narrow screen a mini player over the tabs.
 import { useState } from "react";
-import { Heart, Home, Library, ListMusic, Music2, Pause, Play, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Text, Volume2, VolumeX } from "lucide-react";
+import { Heart, Home, Library, ListMusic, Mic, Music2, Pause, Play, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Text, Volume2, VolumeX } from "lucide-react";
 import { href, useApp } from "../app";
 import { clock, t } from "../strings";
 import { Art, IconButton, Range, useClock, useMedia } from "./common";
 import { toggleLike } from "./menu";
+import { openSing } from "./openSing";
 
 export function Transport() {
   const { player } = useApp();
@@ -65,6 +66,9 @@ export function LyricsAndQueue() {
   const open = (tab: string) => app.set(app.ui.panel && app.ui.panelTab === tab ? { panel: false } : { panel: true, panelTab: tab });
   return (
     <>
+      <IconButton label={t.sing} aria-pressed={app.ui.route.page === "sing"} className={app.ui.route.page === "sing" ? "on" : ""} disabled={!app.player.current} onClick={() => openSing(app)}>
+        <Mic aria-hidden="true" />
+      </IconButton>
       <IconButton label={t.lyrics} aria-expanded={app.ui.panel && app.ui.panelTab === "lyrics"} onClick={() => (app.ui.route.page === "playing" && matchMedia("(min-width: 1060px)").matches ? void 0 : open("lyrics"))} disabled={app.ui.route.page === "playing" && matchMedia("(min-width: 1060px)").matches}>
         <Text aria-hidden="true" />
       </IconButton>

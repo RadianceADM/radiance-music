@@ -3,7 +3,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@ui-sdk/react/menu";
 import { ToastRegion, Toast, ToastClose, ToastDescription, ToastTitle } from "@ui-sdk/react/toast";
-import { Check, Circle, Clock, Disc3, FolderPlus, HardDrive, Heart, Home, Info, Keyboard, LayoutGrid, ListMusic, ListPlus, Menu as MenuIcon, Music2, Plus, Search, User, WifiOff, X } from "lucide-react";
+import { Check, Circle, Clock, Disc3, FolderPlus, HardDrive, Heart, Home, Info, Keyboard, LayoutGrid, ListMusic, ListPlus, Menu as MenuIcon, Mic, MicVocal, Music2, Plus, Search, User, WifiOff, X } from "lucide-react";
 import { href, useApp } from "../app";
 import { say } from "../core";
 import { t } from "../strings";
@@ -22,6 +22,7 @@ import { Scroller } from "./SongList";
 
 // fetched when first needed (the first visit stays small); the service worker has them offline
 const Dialogs = lazy(() => import("./Dialogs").then((m) => ({ default: m.Dialogs })));
+const SingPage = lazy(() => import("../sing/SingPage"));
 const SidePanel = lazy(() => import("./SidePanel").then((m) => ({ default: m.SidePanel })));
 
 function Sidebar() {
@@ -73,7 +74,7 @@ function MainMenu() {
     if (value === "add") pickFiles();
     else if (value === "folder") pickFolder();
     else if (value === "stone" || value === "black") app.setLook(value);
-    else app.set({ dialog: { kind: value as "storage" | "about" | "shortcuts" } });
+    else app.set({ dialog: { kind: value as "mic" | "recordings" | "storage" | "about" | "shortcuts" } });
   };
   const item = (value: string, label: string, Icon: typeof Home) => (
     <MenuItem className="menu-item" value={value}>
@@ -93,6 +94,9 @@ function MainMenu() {
         {item("black", `${t.look}: ${t.black}`, app.ui.look === "black" ? Check : Circle)}
         {item("stone", `${t.look}: ${t.stone}`, app.ui.look === "stone" ? Check : Circle)}
         <MenuSeparator className="menu-line" />
+        {item("mic", t.microphone, Mic)}
+        {item("recordings", t.recordings, MicVocal)}
+        <MenuSeparator className="menu-line" />
         {item("storage", t.storage, HardDrive)}
         {item("shortcuts", t.shortcuts, Keyboard)}
         {item("about", t.about, Info)}
@@ -106,6 +110,7 @@ function Page() {
   const { page, a, b } = app.ui.route;
   if (page === "search") return <SearchPage />;
   if (page === "playing") return <NowPlaying />;
+  if (page === "sing") return <Suspense><SingPage /></Suspense>;
   if (page === "liked") return <Liked />;
   if (page === "history") return <History />;
   if (page === "albums" || page === "artists" || page === "genres") return <Grid key={page} kind={page} />;
@@ -132,6 +137,28 @@ function useKeys() {
     addEventListener("keydown", down);
     return () => removeEventListener("keydown", down);
   }, []);
+}
+
+/** Full screen, as the desktop's: the player bar shows while the pointer moves, gone after 3 s still. */
+function useIdle(on: boolean) {
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    if (!on) return setIdle(false);
+    let timer = 0;
+    const moved = () => {
+      setIdle(false);
+      clearTimeout(timer);
+      timer = window.setTimeout(() => setIdle(true), 3000);
+    };
+    moved();
+    const events = ["pointermove", "pointerdown", "keydown", "focusin"];
+    for (const e of events) addEventListener(e, moved);
+    return () => {
+      clearTimeout(timer);
+      for (const e of events) removeEventListener(e, moved);
+    };
+  }, [on]);
+  return idle;
 }
 
 /** Media keys and the lock screen. */
@@ -198,6 +225,8 @@ export function Shell() {
   panelUsed.current ||= app.ui.panel;
   useKeys();
   useMediaSession();
+  const full = app.ui.full;
+  const idle = useIdle(full);
   useEffect(() => {
     main?.scrollTo(0, 0);
     if (!matchMedia("(min-width: 1300px)").matches) app.set({ panel: false });
@@ -206,7 +235,7 @@ export function Shell() {
     document.documentElement.dataset.look = app.ui.look;
   }, [app.ui.look]);
   return (
-    <div className={`shell ${wide ? "wide" : "narrow"}`}>
+    <div className={`shell ${wide ? "wide" : "narrow"} ${full ? "full" : ""} ${idle ? "idle" : ""}`}>
       <a className="skip" href="#main" onClick={(e) => (e.preventDefault(), main?.focus())}>{t.skipTo}</a>
       <div className="columns">
         {wide && <Sidebar />}
@@ -231,7 +260,7 @@ export function Shell() {
             <MainMenu />
           </header>
           <div className="stage">
-            <main id="main" ref={setMain} tabIndex={-1} className={page === "playing" ? "playing" : ""}>
+            <main id="main" ref={setMain} tabIndex={-1} className={page === "playing" || page === "sing" ? page : ""}>
               <Scroller.Provider value={main}>
                 <div>
                   <Page />

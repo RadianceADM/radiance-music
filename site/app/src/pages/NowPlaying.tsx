@@ -1,6 +1,5 @@
 // Now Playing: the art (title and byline on it) and the lyrics, over the art's own colours, slowly
 // drifting. On a narrow screen: the controls and the Mixer here too. No ads, ever.
-import { useEffect, useRef, useState } from "react";
 import { Maximize2, Minimize2, Music2 } from "lucide-react";
 import { useApp } from "../app";
 import { say } from "../core";
@@ -13,9 +12,10 @@ import { toggleLike } from "../ui/menu";
 import { Heart } from "lucide-react";
 import { AddButtons } from "../ui/Add";
 
-export function fullScreen(el = document.querySelector<HTMLElement>(".np")) {
+/** Full screen, as the desktop's: Now Playing alone; the player bar comes with the pointer. */
+export function fullScreen() {
   if (document.fullscreenElement) void document.exitFullscreen();
-  else void el?.requestFullscreen?.().catch(() => {});
+  else void document.documentElement.requestFullscreen?.().catch(() => {});
 }
 
 export function NowPlaying() {
@@ -25,15 +25,9 @@ export function NowPlaying() {
   const s = id ? library.get(id) : undefined;
   const cover = useCover(id, false);
   const narrow = useMedia("(max-width: 899px)");
-  const [full, setFull] = useState(false);
-  const page = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const heard = () => setFull(!!document.fullscreenElement);
-    document.addEventListener("fullscreenchange", heard);
-    return () => document.removeEventListener("fullscreenchange", heard);
-  }, []);
+  const { full } = app.ui;
   return (
-    <div className={`np ${full ? "full" : ""}`} ref={page}>
+    <div className={`np ${full ? "full" : ""}`}>
       <h1 className="sr-only">{t.nowPlaying}</h1>
       <div className="np-backdrop" aria-hidden="true">{cover && <><img src={cover} alt="" /><img src={cover} alt="" /></>}</div>
       {!s ? (
@@ -44,7 +38,7 @@ export function NowPlaying() {
       ) : (
         <div className="np-body">
           <div className="np-left">
-            <div className="np-art" onDoubleClick={() => fullScreen(page.current)}>
+            <div className="np-art" onDoubleClick={fullScreen}>
               {cover ? <img src={cover} alt="" /> : <Music2 className="np-note" aria-hidden="true" />}
               <div className="np-caption">
                 <h2>{s.title}</h2>
@@ -53,7 +47,7 @@ export function NowPlaying() {
                 {s.format && <span className={`pill ${s.format === "FLAC" || s.format === "WAV" ? "lossless" : ""}`}>{s.format}</span>}
               </div>
               <div className="np-art-buttons">
-                <IconButton label={full ? t.exitFullScreen : t.fullScreen} onClick={() => fullScreen(page.current)}>
+                <IconButton label={full ? t.exitFullScreen : t.fullScreen} onClick={fullScreen}>
                   {full ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
                 </IconButton>
               </div>

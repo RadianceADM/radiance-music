@@ -1,9 +1,9 @@
-// The song's words: from its own file (or a .lrc beside it). Timed ones light up as they're sung,
-// by the apps' own rule (WebLyrics); a click on a line goes there.
+// The song's words: the person's own only (its file's tags, a .lrc, or Edit Lyrics). Timed ones light
+// up as they're sung, by the apps' own rule (WebLyrics); a click on a line goes there.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Text } from "lucide-react";
+import { PenLine, Text } from "lucide-react";
 import { useApp } from "../app";
-import { wasm } from "../core";
+import { wasm, words } from "../core";
 import { t } from "../strings";
 import { Empty } from "./common";
 
@@ -11,8 +11,8 @@ export function Lyrics({ id }: { id: string | null }) {
   const app = useApp();
   const text = (id && app.library.get(id)?.lyrics) || "";
   const lyrics = useMemo(() => {
-    const l = new wasm.WebLyrics(text, "lrc");
-    return { l, lines: l.lines(), plain: l.plain() };
+    const l = new wasm.WebLyrics(text, "auto");
+    return { l, lines: l.lines(), heads: l.heads(), plain: l.plain() };
   }, [text]);
   const [lit, setLit] = useState<[number, number][]>([]);
   const box = useRef<HTMLDivElement>(null);
@@ -47,7 +47,15 @@ export function Lyrics({ id }: { id: string | null }) {
   if (!lyrics.lines.length && !lyrics.plain) {
     return (
       <Empty icon={<Text />} title={id ? t.noLyrics : t.nothingPlaying}>
-        {id && <p className="caption dim">{t.noLyricsHint}</p>}
+        {id && (
+          <>
+            <p className="caption dim">{t.noLyricsHint}</p>
+            <button type="button" className="btn" onClick={() => app.set({ dialog: { kind: "editLyrics", id } })}>
+              <PenLine aria-hidden="true" />
+              {words.editLyrics}
+            </button>
+          </>
+        )}
       </Empty>
     );
   }
@@ -56,19 +64,20 @@ export function Lyrics({ id }: { id: string | null }) {
       {lyrics.plain ? (
         <p className="lyric-plain">{lyrics.plain}</p>
       ) : (
-        lyrics.lines.map(([words, start], i) => {
+        lyrics.lines.map(([line, start], i) => {
           const on = lit.find((l) => l[0] === i);
-          const chars = on ? [...words] : [];
+          const chars = on ? [...line] : [];
           return (
             <button type="button" key={i} data-line={i} className={`lyric ${on ? "now" : ""}`} onClick={() => live && app.player.seek(start)}>
               <Text aria-hidden="true" />
+              {lyrics.heads[i] && <span className="singer">{lyrics.heads[i]}</span>}
               {on ? (
                 <>
                   <span className="sung">{chars.slice(0, on[1]).join("")}</span>
                   <span className="unsung">{chars.slice(on[1]).join("")}</span>
                 </>
               ) : (
-                <span>{words || "♪"}</span>
+                <span>{line}</span>
               )}
             </button>
           );

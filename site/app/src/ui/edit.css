@@ -1,0 +1,12 @@
+.dialog.wide-dialog { width: min(760px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 12px; }
+.edit-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.singer-add { display: flex; align-items: center; gap: 2px; }
+.singer-add .input { width: 150px; padding-block: 6px; }
+.edit-rows { display: flex; flex-direction: column; gap: 4px; min-height: 80px; max-height: 46vh; overflow-y: auto; }
+.edit-row { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 150px) auto; align-items: center; gap: 6px; padding: 3px; border-radius: 12px; }
+.edit-row.chosen { background: var(--wash); }
+.edit-row .input { min-width: 0; padding-block: 7px; }
+@media (max-width: 599px) {
+  .edit-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .edit-row select { grid-column: 2; grid-row: 2; }
+}

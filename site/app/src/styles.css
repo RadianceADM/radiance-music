@@ -225,6 +225,13 @@
   /* now playing */
   .np { position: relative; isolation: isolate; height: calc(100% - 8px); margin: 0 8px 8px; border-radius: 14px; overflow: hidden; background: var(--view); }
   .np.full { height: 100%; margin: 0; border-radius: 0; background: #000; }
+  /* full screen: Now Playing alone, the player bar over it while the pointer moves */
+  .shell.full .sidebar, .shell.full .topbar, .shell.full .tabs { display: none; }
+  .shell.full .inset { margin: 0; border-radius: 0; }
+  .shell.full .playbar { position: fixed; z-index: 30; inset: auto 0 0; background: rgb(0 0 0 / 0.75); color: #fff; transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1), visibility 200ms; }
+  .shell.full.idle .playbar { opacity: 0; visibility: hidden; }
+  .shell.full.idle { cursor: none; }
+  main.sing > div { height: 100%; }
   .np-backdrop { position: absolute; inset: 0; z-index: -1; overflow: hidden; }
   .np-backdrop img { position: absolute; max-width: none; inset: -25%; width: 150%; height: 150%; object-fit: cover; filter: blur(70px) saturate(1.35); animation: drift 38s ease-in-out infinite alternate; }
   .np-backdrop img + img { opacity: 0.55; animation: drift 53s ease-in-out infinite alternate-reverse; }
@@ -247,6 +254,7 @@
   .lyrics { position: relative; height: 100%; min-height: 0; overflow-y: auto; scrollbar-width: none; padding-block: 30vh; display: flex; flex-direction: column; gap: 4px; mask-image: linear-gradient(transparent, #000 12%, #000 88%, transparent); }
   .lyric { display: block; flex: none; text-align: start; padding: 10px 14px; font-size: 1.45rem; font-weight: 800; line-height: 1.3; color: rgb(255 255 255 / 0.5); border-radius: 12px; }
   .lyric > svg { display: none; }
+  .lyric .singer { display: block; font-size: 55%; font-weight: 700; opacity: 0.75; }
   .lyric:hover { background: rgb(255 255 255 / 0.07); }
   .lyric.now { font-size: 2.5rem; color: #fff; }
   .lyric .unsung { color: rgb(255 255 255 / 0.55); }
