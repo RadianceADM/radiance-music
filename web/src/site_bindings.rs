@@ -1,11 +1,18 @@
 //! `site` through wasm-bindgen, plus the split queue and the effects for the page's audio thread.
 
 use radiance_core::fx::{Fx, Sound};
+use radiance_core::karaoke::howl::HowlState;
+use radiance_core::karaoke::key::{Key, Scale, NOTE_NAMES};
+use radiance_core::karaoke::pitch::hz_to_midi;
+use radiance_core::karaoke::session::recording_name;
+use radiance_core::karaoke::transpose::{Shifter, LATENCY};
+use radiance_core::karaoke::voice::{VoiceChain, VoiceSettings};
 use radiance_core::split_queue::SplitQueue;
 use radiance_core::{mix, queue, track};
 use wasm_bindgen::prelude::*;
 
 use crate::site::{self, SiteLibrary, SiteQueue};
+use crate::{flac, lyrics, sing};
 
 #[wasm_bindgen(js_name = WebSiteQueue)]
 #[derive(Default)]
@@ -221,13 +228,16 @@ pub struct WebFx {
     fx: Fx,
     sound: Sound,
     buf: Vec<f32>,
+    /// Sing's transpose: a shifter a channel.
+    shifters: [Shifter; 2],
+    semis: i8,
 }
 
 #[wasm_bindgen(js_class = WebFx)]
 impl WebFx {
     #[wasm_bindgen(constructor)]
     pub fn new(rate: u32, block: usize) -> WebFx {
-        WebFx { fx: Fx::new(rate, 2), sound: Sound::OFF, buf: vec![0.0; 2 * block] }
+        WebFx { fx: Fx::new(rate, 2), sound: Sound::OFF, buf: vec![0.0; 2 * block], shifters: [Shifter::new(rate), Shifter::new(rate)], semis: 0 }
     }
     pub fn set(&mut self, low_cut: f64, high_cut: f64, reverb: f64) {
         self.sound = Sound { low_cut, high_cut, reverb };
@@ -235,7 +245,186 @@ impl WebFx {
     pub fn ptr(&mut self) -> u32 {
         self.buf.as_mut_ptr() as u32
     }
+    /// Sing's transpose, −6…+6 semitones (0: the song as it is).
+    pub fn transpose(&mut self, semis: i8) {
+        self.semis = semis.clamp(-6, 6);
+    }
     pub fn process(&mut self) {
+        for (c, shifter) in self.shifters.iter_mut().enumerate() {
+            if self.semis == 0 && shifter.semis() == 0 {
+                continue;
+            }
+            let mut x: Vec<f32> = self.buf.iter().skip(c).step_by(2).copied().collect();
+            shifter.process(&mut x, self.semis);
+            for (o, v) in self.buf.iter_mut().skip(c).step_by(2).zip(x) {
+                *o = v;
+            }
+        }
         self.fx.process(&mut self.buf, self.sound);
+    }
+}
+
+// --- lyrics ------------------------------------------------------------------------------------
+
+#[wasm_bindgen(js_name = lyricsRows)]
+pub fn lyrics_rows(text: &str) -> String {
+    lyrics::editor_rows(text)
+}
+
+#[wasm_bindgen(js_name = lyricsSave)]
+pub fn lyrics_save(rows: &str, track: &str) -> String {
+    lyrics::save_rows(rows, track)
+}
+
+// --- Sing --------------------------------------------------------------------------------------
+
+/// The key's name, as the key picker and its button say it.
+#[wasm_bindgen(js_name = noteNames)]
+pub fn note_names() -> Vec<String> {
+    NOTE_NAMES.iter().map(|n| n.to_string()).collect()
+}
+
+#[wasm_bindgen(js_name = singPrepare)]
+pub fn sing_prepare(music: &[f32], vocals: &[f32], rate: u32) -> String {
+    sing::prepare(music, vocals, rate)
+}
+
+#[wasm_bindgen(js_name = singSay)]
+pub fn sing_say(howl: bool, no_mic: bool, lost: bool, late: bool) -> String {
+    sing::say(howl, no_mic, lost, late).into()
+}
+
+#[wasm_bindgen(js_name = recordingName)]
+pub fn name_recording(artist: &str, title: &str, stamp: &str) -> String {
+    recording_name(artist, title, stamp)
+}
+
+#[wasm_bindgen(js_name = flacEncode)]
+pub fn flac_encode(pcm: &[i16], rate: u32) -> Vec<u8> {
+    flac::encode(pcm, rate)
+}
+
+/// The shifter's delay while the song is transposed (seconds).
+#[wasm_bindgen(js_name = transposeDelay)]
+pub fn transpose_delay(rate: u32) -> f64 {
+    LATENCY as f64 / rate as f64
+}
+
+#[wasm_bindgen(js_name = WebSung)]
+#[derive(Default)]
+pub struct WebSung(sing::Sung);
+
+#[wasm_bindgen(js_class = WebSung)]
+impl WebSung {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> WebSung {
+        WebSung::default()
+    }
+    pub fn ready(&mut self, guide: &str, root: u8, minor: bool) {
+        self.0.ready(guide, root, minor);
+    }
+    #[wasm_bindgen(js_name = keyText)]
+    pub fn key_text(&self) -> String {
+        self.0.key_text()
+    }
+    /// `[root, minor]` as heard, or empty: all notes (or not found yet).
+    pub fn key(&self) -> Vec<i32> {
+        self.0.key().map_or(vec![], |k| vec![k.root as i32, k.minor as i32])
+    }
+    /// Answers the song's own key to keep (`[root, minor]`), or empty.
+    #[wasm_bindgen(js_name = pickKey)]
+    pub fn pick_key(&mut self, root: i32, minor: bool) -> Vec<i32> {
+        self.0.pick_key(root, minor).map_or(vec![], |k| vec![k.root as i32, k.minor as i32])
+    }
+    #[wasm_bindgen(js_name = transposeBy)]
+    pub fn transpose_by(&mut self, d: i8) -> i8 {
+        self.0.transpose_by(d)
+    }
+    /// `midi`: NaN when nothing clear.
+    pub fn heard(&mut self, t: f64, midi: f32) {
+        self.0.heard(t, (!midi.is_nan()).then_some(midi));
+    }
+    pub fn tick(&mut self, at: f64) {
+        self.0.tick(at);
+    }
+    pub fn score(&self) -> u8 {
+        self.0.score()
+    }
+    pub fn sang(&self) -> bool {
+        self.0.sang
+    }
+    #[wasm_bindgen(js_name = lastAt)]
+    pub fn last_at(&self) -> f64 {
+        self.0.last_at
+    }
+    #[wasm_bindgen(js_name = sungThrough)]
+    pub fn sung_through(&self) -> bool {
+        self.0.sung_through()
+    }
+    #[wasm_bindgen(js_name = startedOver)]
+    pub fn started_over(&self, at: f64) -> bool {
+        self.0.started_over(at)
+    }
+    pub fn lane(&self, from: f64, to: f64) -> String {
+        self.0.lane(from, to)
+    }
+}
+
+/// Sing's voice chain on blocks the worklet writes at `ptr` (mono).
+#[wasm_bindgen(js_name = WebVoice)]
+pub struct WebVoice {
+    chain: VoiceChain,
+    settings: VoiceSettings,
+    buf: Vec<f32>,
+    rate: u32,
+}
+
+#[wasm_bindgen(js_class = WebVoice)]
+impl WebVoice {
+    #[wasm_bindgen(constructor)]
+    pub fn new(rate: u32, block: usize) -> WebVoice {
+        WebVoice { chain: VoiceChain::new(rate), settings: VoiceSettings::default(), buf: vec![0.0; block], rate }
+    }
+    /// `root` below 0: all notes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set(&mut self, tune_on: bool, strength: f32, humanize: f32, reverb: f32, gain_db: f32, root: i32, minor: bool) {
+        let scale = if root < 0 { Scale::Chromatic } else { Scale::Key(Key { root: (root % 12) as u8, minor }) };
+        self.settings = VoiceSettings { tune_on, scale, strength, humanize, reverb, gain_db };
+    }
+    pub fn ptr(&mut self) -> u32 {
+        self.buf.as_mut_ptr() as u32
+    }
+    /// The block, in place; the singer's pitch (MIDI; NaN: nothing clear).
+    pub fn process(&mut self) -> f32 {
+        self.chain.process(&mut self.buf, &self.settings).map_or(f32::NAN, |p| hz_to_midi(p.hz))
+    }
+    /// The howl guard is at work.
+    pub fn howling(&self) -> bool {
+        self.chain.howl() != HowlState::Quiet
+    }
+    /// The chain's own delay (seconds) with auto-tune on or off.
+    pub fn delay(&self) -> f64 {
+        if self.settings.tune_on { self.chain.latency_samples() as f64 / self.rate as f64 } else { 0.0 }
+    }
+}
+
+/// The take, mixed in the audio thread.
+#[wasm_bindgen(js_name = WebTake)]
+pub struct WebTake(sing::Take);
+
+#[wasm_bindgen(js_class = WebTake)]
+impl WebTake {
+    #[wasm_bindgen(constructor)]
+    pub fn new(delay_frames: usize) -> WebTake {
+        WebTake(sing::Take::new(delay_frames))
+    }
+    pub fn push(&mut self, song: &[f32], voice: &[f32]) {
+        self.0.push(song, voice);
+    }
+    pub fn drain(&mut self) -> Vec<i16> {
+        self.0.drain()
+    }
+    pub fn finish(&mut self) -> Vec<i16> {
+        self.0.finish()
     }
 }

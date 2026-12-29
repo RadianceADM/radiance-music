@@ -166,7 +166,7 @@ pub struct WebLyrics(LitLyrics);
 
 #[wasm_bindgen(js_class = WebLyrics)]
 impl WebLyrics {
-    /// `kind` is "yaml" (a Lyricsfile) or "lrc".
+    /// `kind` is "yaml" (a Lyricsfile), "lrc", or "auto".
     #[wasm_bindgen(constructor)]
     pub fn new(text: &str, kind: &str) -> WebLyrics {
         WebLyrics(LitLyrics::new(lyrics_from(text, kind)))
@@ -175,6 +175,11 @@ impl WebLyrics {
     /// `[[text, start], ...]`
     pub fn lines(&self) -> Array {
         self.0.lines().into_iter().map(|(t, s)| Array::of2(&JsValue::from_str(&t), &JsValue::from_f64(s))).collect()
+    }
+
+    /// Who sings each line where the voice changes (else undefined).
+    pub fn heads(&self) -> Array {
+        self.0.heads().into_iter().map(|h| h.map_or(JsValue::UNDEFINED, |h| JsValue::from_str(&h))).collect()
     }
 
     /// Plain lyrics (no times), if that is what there is.

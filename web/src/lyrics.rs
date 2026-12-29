@@ -2,12 +2,16 @@
 //! parsers (a line with only its time gets its words spread over it, as the apps do), prepared with
 //! `sing::prepare` and lit with `sing::sung`.
 
-use radiance_core::lyrics::{parse_lrc, parse_lyricsfile, Lyrics};
+use radiance_core::lyrics::{from_edited, parse_lrc, parse_lyricsfile, to_file, Lyrics, HAND_NOTE};
+use radiance_core::track::Track;
+use serde_json::{json, Value};
 use radiance_core::sing::{self, SungLine};
 
-/// The text of a Lyricsfile (`"yaml"`) or of classic synced lyrics (`"lrc"`); anything else, or text
-/// that holds no lyrics, is `Lyrics::None`.
+/// The text of a Lyricsfile (`"yaml"`) or of classic synced lyrics (`"lrc"`); `"auto"`: whichever of
+/// the two the text is (the page keeps one string a song). Anything else, or text that holds no lyrics,
+/// is `Lyrics::None`.
 pub fn lyrics_from(text: &str, kind: &str) -> Lyrics {
+    let kind = if kind != "auto" { kind } else if text.starts_with("version:") { "yaml" } else { "lrc" };
     match kind {
         "yaml" => parse_lyricsfile(text).unwrap_or(Lyrics::None),
         "lrc" => {
@@ -22,6 +26,27 @@ pub fn lyrics_from(text: &str, kind: &str) -> Lyrics {
         }
         _ => Lyrics::None,
     }
+}
+
+/// Edit Lyrics' rows for `text`, as the desktop's editor starts: `[[start or null, words, singer or null]]`.
+pub fn editor_rows(text: &str) -> String {
+    let rows: Vec<Value> = match lyrics_from(text, "auto") {
+        Lyrics::Timed { lines, .. } => lines.into_iter().map(|l| json!([l.start, l.text, l.singer])).collect(),
+        Lyrics::Plain(p) => p.lines().map(str::trim).filter(|x| !x.is_empty() && !(x.starts_with('[') && x.ends_with(']'))).map(|x| json!([Value::Null, x, Value::Null])).collect(),
+        Lyrics::None => vec![],
+    };
+    Value::Array(rows).to_string()
+}
+
+/// Edit Lyrics' Save: the rows as a Lyricsfile marked hand-made ("" when no row has words), by the
+/// desktop's own rules. `track`: the song's `Track` JSON, for the file's details.
+pub fn save_rows(rows: &str, track: &str) -> String {
+    let rows: Vec<(Option<f64>, String, Option<String>)> = serde_json::from_str(rows).unwrap_or_default();
+    if rows.iter().all(|r| r.1.trim().is_empty()) {
+        return String::new();
+    }
+    let song = serde_json::from_str::<Value>(track).ok().and_then(|v| Track::from_json(&v));
+    to_file(&from_edited(&rows), song.as_ref(), &[HAND_NOTE]).map(|(_, text)| text).unwrap_or_default()
 }
 
 /// Lyrics ready to light: timed lines prepared the way both apps show them.
@@ -42,6 +67,11 @@ impl LitLyrics {
     /// Each line's text and start (seconds).
     pub fn lines(&self) -> Vec<(String, f64)> {
         self.lines.iter().map(|l| (l.line.text.clone(), l.line.start)).collect()
+    }
+
+    /// Who sings each line, only where the voice changes (core's `prepare`).
+    pub fn heads(&self) -> Vec<Option<String>> {
+        self.lines.iter().map(|l| l.head.clone()).collect()
     }
 
     /// Plain lyrics (no times), shown as they are.
@@ -90,6 +120,21 @@ mod tests {
         assert_eq!(first, vec![(0, 3)], "\"one\" is lit at 1.0");
         let before = lit.lit(2.5);
         assert!(before.contains(&(0, 7)), "\"two\" is lit before 3.0 (at 2.5): {before:?}");
+    }
+
+    #[test]
+    fn edited_lyrics_are_kept_and_read_again() {
+        let saved = save_rows(r#"[[1.0, "one two", "Ann"], [null, "three", null], [5.0, "four", "Bo"]]"#, r#"{"source":"archive","id":"a","title":"T","artist":"Ann"}"#);
+        assert!(saved.starts_with("version:") && saved.contains(HAND_NOTE), "{saved}");
+        let lit = LitLyrics::new(lyrics_from(&saved, "auto"));
+        assert_eq!(lit.lines().iter().map(|l| l.1).collect::<Vec<_>>(), [1.0, 3.0, 5.0], "a line without a time sits between");
+        assert_eq!(lit.heads(), [Some("Ann".to_string()), None, Some("Bo".to_string())]);
+        assert_eq!(editor_rows(&saved), r#"[[1.0,"one two","Ann"],[3.0,"three",null],[5.0,"four","Bo"]]"#);
+        // no times at all: plain text, still known as typed by hand
+        let plain = save_rows(r#"[[null, "a", null], [null, "b", null]]"#, "");
+        assert_eq!(LitLyrics::new(lyrics_from(&plain, "auto")).plain(), Some("a\nb\n"));
+        assert_eq!(editor_rows(&plain), r#"[[null,"a",null],[null,"b",null]]"#);
+        assert_eq!(save_rows(r#"[[1.0, "  ", null]]"#, ""), "");
     }
 
     #[test]

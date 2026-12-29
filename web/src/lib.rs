@@ -8,6 +8,10 @@ pub mod queue;
 pub mod resample;
 #[cfg(any(test, feature = "split"))]
 pub mod site;
+#[cfg(any(test, feature = "split"))]
+pub mod flac;
+#[cfg(any(test, feature = "split"))]
+pub mod sing;
 pub mod source;
 
 #[cfg(target_arch = "wasm32")]

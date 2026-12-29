@@ -306,8 +306,9 @@ impl SiteLibrary {
                             Action::GoToArtist(q) => ("goArtist", json!(q)),
                             Action::GoToAlbum(q) => ("goAlbum", json!(q)),
                             Action::ShowLyrics => ("lyrics", Value::Null),
+                            Action::EditLyrics => ("editLyrics", Value::Null),
                             // online, or the computer's own: not in the web version
-                            Action::Radio | Action::ShowInFiles | Action::SplitFour | Action::EditLyrics | Action::FindLyricsAgain | Action::CopyLink | Action::AddToServer(_) | Action::SplitOnServer => return None,
+                            Action::Radio | Action::ShowInFiles | Action::SplitFour | Action::FindLyricsAgain | Action::CopyLink | Action::AddToServer(_) | Action::SplitOnServer => return None,
                         };
                         Some(json!({ "label": item.label, "action": action, "arg": arg }))
                     })
@@ -331,6 +332,7 @@ pub fn words_json() -> String {
         "splitDoneTitle": words::SPLIT_DONE.0, "splitDoneBody": words::SPLIT_DONE.1, "splittingTwo": words::SPLITTING_TWO,
         "fullUntilSplit": words::FULL_UNTIL_SPLIT, "splitsTab": words::SPLITS_TAB, "splittingNowHeading": words::SPLITTING_NOW_HEADING,
         "nothingToSplit": words::NOTHING_TO_SPLIT, "showLyrics": words::SHOW_LYRICS, "tryAgain": words::TRY_AGAIN,
+        "editLyrics": words::EDIT_LYRICS, "lyricsSaved": words::LYRICS_SAVED, "lyricsNotSaved": words::LYRICS_NOT_SAVED,
     })
     .to_string()
 }
@@ -414,7 +416,7 @@ mod tests {
         l.set(&json!([{ "source": "archive", "id": "a", "title": "T", "artist": "Ann", "album": "B" }]).to_string());
         let menu = parse(&l.menu("a", "queue", false, "[[1,\"Road\"]]", 0, false));
         let labels: Vec<&str> = menu.as_array().unwrap().iter().flat_map(|s| s.as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap())).collect();
-        assert_eq!(labels, ["Remove from Queue", "Play", "Play Next", "Add to Queue", "Road", "New Playlist…", "Like", "Split: Music + Vocals (Fast)", "Go to Artist", "Go to Album", "Show Lyrics"]);
+        assert_eq!(labels, ["Remove from Queue", "Play", "Play Next", "Add to Queue", "Road", "New Playlist…", "Like", "Split: Music + Vocals (Fast)", "Go to Artist", "Go to Album", "Show Lyrics", "Edit Lyrics…"]);
     }
 
     #[test]
