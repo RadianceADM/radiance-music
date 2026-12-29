@@ -14,7 +14,7 @@ export function IconButton({ label, children, className = "", ...rest }: Compone
   );
 }
 
-export function Range(props: { label: string; value: number; max: number; min?: number; step: number; onChange: (v: number) => void; onCommit?: (v: number) => void; valueText?: string; className?: string; disabled?: boolean }) {
+export function Range(props: { label: string; value: number; max: number; min?: number; step: number; onChange: (v: number) => void; onCommit?: (v: number) => void; format?: (v: number) => string; className?: string; disabled?: boolean }) {
   return (
     <Slider
       className={`range ${props.className ?? ""}`}
@@ -23,13 +23,14 @@ export function Range(props: { label: string; value: number; max: number; min?: 
       max={props.max}
       step={props.step}
       disabled={props.disabled}
+      format={props.format}
       onValueChange={(v) => props.onChange(v as number)}
       onValueCommit={(v) => props.onCommit?.(v as number)}
     >
       <SliderControl className="range-control">
         <SliderTrack className="range-track">
           <SliderIndicator className="range-fill" />
-          <SliderThumb className="range-thumb" aria-label={props.label} aria-valuetext={props.valueText} />
+          <SliderThumb className="range-thumb" aria-label={props.label} />
         </SliderTrack>
       </SliderControl>
     </Slider>

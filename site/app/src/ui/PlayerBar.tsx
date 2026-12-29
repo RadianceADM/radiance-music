@@ -48,7 +48,7 @@ export function Seek() {
         max={Math.max(1, length)}
         step={1}
         disabled={!player.current}
-        valueText={`${clock(shown)} / ${clock(length)}`}
+        format={(v) => `${clock(v)} / ${clock(length)}`}
         onChange={setHeld}
         onCommit={(v) => {
           setHeld(null);
@@ -115,7 +115,7 @@ export function PlayerBar() {
         <IconButton label={muted ? t.unmute : t.mute} aria-pressed={muted} onClick={() => player.setMuted(!muted)}>
           {muted || volume === 0 ? <VolumeX aria-hidden="true" /> : <Volume2 aria-hidden="true" />}
         </IconButton>
-        <Range className="volume" label={t.volume} value={muted ? 0 : Math.round(volume * 100)} max={100} step={2} valueText={`${Math.round(volume * 100)}%`} onChange={(v) => player.setVolume(v / 100)} />
+        <Range className="volume" label={t.volume} value={muted ? 0 : Math.round(volume * 100)} max={100} step={2} format={(v) => `${v}%`} onChange={(v) => player.setVolume(v / 100)} />
         <Like />
         <LyricsAndQueue />
       </div>

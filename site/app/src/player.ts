@@ -44,6 +44,7 @@ export class Player {
   version = 0;
   onChange = () => {};
   private turn = 0;
+  private told = 0;
   /** Where to start the current song when it isn't loaded yet (restored after a reload). */
   private cued: number | null = null;
   private asked = new Set<string>();
@@ -403,6 +404,16 @@ export class Player {
     this.setVoice("song");
   }
 
+  /** Redrawn a few times a second: the splitter says far more often than that. */
+  private progressed(p: SplitStage) {
+    const now = Date.now();
+    const news = this.progress?.stage !== p.stage || now - this.told >= 150;
+    this.progress = p;
+    if (!news) return;
+    this.told = now;
+    this.changed();
+  }
+
   private async runSplits() {
     const id = this.splitQueue.takeNext();
     if (!id) return;
@@ -411,7 +422,7 @@ export class Player {
     const title = this.library.get(id)?.title ?? "";
     try {
       const file = await this.library.file(id);
-      if (file && (await this.splitter.split(id, file, (p) => ((this.progress = p), this.changed()))) && this.library.get(id)) {
+      if (file && (await this.splitter.split(id, file, (p) => this.progressed(p))) && this.library.get(id)) {
         this.split.add(id);
         if (this.current === id) {
           this.engine.setParts(await this.splits.get(id));

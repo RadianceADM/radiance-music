@@ -101,7 +101,7 @@ export function Dialogs() {
   if (!d) return null;
   if (d.kind === "confirm") {
     return (
-      <AlertDialog open onOpenChange={(open, details) => !open && d.done((details as { value?: string }).value === "confirm")}>
+      <AlertDialog open onOpenChange={(open, details) => !open && d.done(details.returnValue === "confirm")}>
         <AlertDialogContent className="dialog">
           <AlertDialogTitle className="dialog-title">{d.title}</AlertDialogTitle>
           <AlertDialogDescription>{d.body}</AlertDialogDescription>

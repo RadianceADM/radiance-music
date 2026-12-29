@@ -140,7 +140,7 @@ export function Mixer({ open: forced }: { open?: boolean }) {
               <div className="mix-row" key={name}>
                 <span className="caption">{name}</span>
                 <Meter part={i} />
-                <Range label={name} value={Math.round(gains[i] * 100)} max={100} step={5} valueText={`${Math.round(gains[i] * 100)}%`} onChange={(v) => player.setGain(i, v / 100)} />
+                <Range label={name} value={Math.round(gains[i] * 100)} max={100} step={5} format={(v) => `${v}%`} onChange={(v) => player.setGain(i, v / 100)} />
               </div>
             ))}
           {[t.lowCut, t.highCut, t.reverb].map((name, i) => (
@@ -151,7 +151,7 @@ export function Mixer({ open: forced }: { open?: boolean }) {
                 value={Math.min(1, Math.max(0, at[i]))}
                 max={1}
                 step={0.02}
-                valueText={tips[i]}
+                format={() => tips[i]}
                 onChange={(v) => player.setFx(i === 0 ? { lowCut: lowAt(v) } : i === 1 ? { highCut: highAt(v) } : { reverb: Math.round(v * 100) })}
               />
             </div>
