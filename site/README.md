@@ -44,11 +44,31 @@ library lists, mix, effects) come from `core/` through WASM (`web/src/site.rs`),
 | `app/src/player.ts`, `audio.ts` | the queue, the voices, the split queue; the sound |
 | `app/src/splitter.ts`, `app/public/engine/` | the splitter's own frame and the player's worklet |
 | `app/src/ui/`, `app/src/pages/` | the screens |
+| `app/src/sing/`, `app/public/engine/sing-worklet.js`, `sing-worker.js` | Sing: the desktop's page on the browser's mic; the voice chain, key, guide, score and FLAC are `core/`'s through WASM (`web/src/sing.rs`, `flac.rs`) |
 | `app/src/strings.ts` | every string the desktop's core doesn't have |
 | `sw.template.js`, `vite.config.ts` | the service worker (this site's own files, by version) |
 
 `[data-ad-slot]` marks where an ad may go later (Home and library pages only). They are empty and
 hidden, and nothing is loaded.
+
+## Lyrics
+
+Only the person's own: the file's tags, a `.lrc` with the same name (with the song or added later), or
+Edit Lyrics. No online lookup: lyrics are copyrighted and the site will carry ads.
+
+## Sing
+
+The mic is asked for only when Sing is pressed, with echo cancellation, noise suppression and auto gain
+off, and every track is stopped when Sing closes. Recordings are FLAC in IndexedDB (`takes`).
+Where a browser differs from the desktop: the delay is what the browser reports (not measured), an
+output can be chosen only where `AudioContext.setSinkId` exists, a recording is saved as a download
+and deleted for good (no Trash), and lyrics have line times only (no per-word timing).
+
+## First load
+
+The first visit (an empty library) fetches under 130 KB of JavaScript, gzipped (`e2e/sing.mjs` checks
+it). UI SDK parts, the other pages, menus, dialogs and Sing come when first needed: keep them out of
+what `main.tsx` imports.
 
 ## Stage 1's parts
 
@@ -64,7 +84,7 @@ hidden, and nothing is loaded.
 All on ribs02, after build.sh:
 
     (cd site && bun run typecheck && bun run test)   # store, tags, queue wiring (the real core)
-    site/e2e/run-app.sh                              # the app in a browser, offline and axe included
+    site/e2e/run-app.sh                              # the app, then lyrics and Sing (fake mic), axe included
     node site/e2e/run.mjs                            # the splitter against the desktop's parts
 
 `e2e/shots.mjs` screenshots every screen at four widths; `e2e/measure.mjs` measures split time and

@@ -244,7 +244,7 @@ function Banner() {
       {sing.unsaved && (
         <div className="sing-banner" role="alert">
           <span>{w.full}</span>
-          <button type="button" className="btn small" onClick={() => save(sing.unsaved!.blob, sing.unsaved!.name)}><Save aria-hidden="true" />{w.saveFile}</button>
+          <button type="button" className="btn small" onClick={() => sing.saveUnsaved(save)}><Save aria-hidden="true" />{w.saveFile}</button>
         </div>
       )}
     </>

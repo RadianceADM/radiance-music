@@ -244,6 +244,13 @@ export class Sing {
     });
   }
 
+  /** The take the storage had no room for, to a file: then it's safe. */
+  saveUnsaved(save: (blob: Blob, name: string) => void) {
+    if (this.unsaved) save(this.unsaved.blob, this.unsaved.name);
+    this.unsaved = null;
+    this.changed();
+  }
+
   cardSeen() {
     this.card = null;
     this.changed();

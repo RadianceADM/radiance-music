@@ -3,19 +3,21 @@
 import fs from "node:fs";
 import path from "node:path";
 import { serve, root } from "../serve.mjs";
-import { base, launch } from "./lib.mjs";
+import { chromium } from "playwright-core";
+import { args, base } from "./lib.mjs";
 
 const { SONGS, OUT } = process.env;
 fs.mkdirSync(OUT, { recursive: true });
 const server = await serve({ dir: path.join(root, "dist"), prefix: "/music/", headers: (p) => (p.startsWith("/music/engine/") ? { "Document-Isolation-Policy": "isolate-and-credentialless" } : {}) });
 const url = base(server) + "/music/";
-const browser = await launch();
+// Sing on Chromium's fake microphone: never a real one
+const browser = await chromium.launch({ executablePath: process.env.CHROME, args: [...args, "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
 const errors = [];
 const settle = (page, ms = 700) => page.waitForTimeout(ms);
 
 for (const [w, h] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]]) {
   const touch = w < 900;
-  const context = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch, reducedMotion: "reduce", deviceScaleFactor: 1 });
+  const context = await browser.newContext({ permissions: ["microphone"], viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch, reducedMotion: "reduce", deviceScaleFactor: 1 });
   const page = await context.newPage();
   page.on("pageerror", (e) => errors.push(`${w}: ${e.message}`));
   const shot = async (name) => {
@@ -114,6 +116,58 @@ for (const [w, h] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]]) {
   await shot("30-main-menu");
   await page.getByRole("menuitem", { name: "Storage" }).click();
   await shot("31-storage");
+  await page.keyboard.press("Escape");
+  // lyrics (the test's own words, beside one of the songs) and Edit Lyrics
+  await go("#/search");
+  await main.getByRole("button", { name: /^Better Days/ }).first().click();
+  await go("#/playing");
+  await main.locator(".lyric").nth(1).waitFor();
+  await main.locator(".lyric").nth(1).click();
+  await shot("40-lyrics");
+  if (w < 900) {
+    await main.locator(".lyrics").scrollIntoViewIfNeeded();
+    await shot("40-lyrics-scrolled");
+  } else {
+    await main.getByRole("button", { name: "Full screen" }).click();
+    await shot("41-full-screen");
+    await page.evaluate(() => document.exitFullscreen());
+  }
+  await go("#/search");
+  await main.locator('.row:has-text("Better Days") .more').click();
+  await page.getByRole("menuitem", { name: "Edit Lyrics…" }).click();
+  await page.locator(".edit-row").first().waitFor();
+  await shot("42-edit-lyrics");
+  await page.keyboard.press("Escape");
+  // Sing
+  await go("#/playing");
+  await page.getByRole("button", { name: /^Sing:/ }).first().click();
+  await main.getByText("Headphones or Speakers?").waitFor();
+  await shot("50-sing-ask");
+  await main.getByRole("button", { name: "Headphones" }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.mic === "on", null, { timeout: 600_000 });
+  await settle(page, 4000);
+  await toasts();
+  await shot("51-sing");
+  await main.getByRole("button", { name: "Record", exact: true }).click();
+  await settle(page, 2500);
+  await shot("52-sing-recording");
+  await page.locator(".sing-bar").getByRole("button", { name: "Auto-tune", exact: true }).click();
+  await shot("53-sing-autotune");
+  await page.keyboard.press("Escape");
+  await page.locator(".sing-bar button").first().click();
+  await shot("54-sing-key");
+  await page.keyboard.press("Escape");
+  await main.getByRole("button", { name: "Record", exact: true }).or(main.getByRole("button", { name: "Recording", exact: true })).click();
+  await page.getByText("Recording kept:").waitFor();
+  await toasts();
+  await main.getByRole("button", { name: "Microphone…" }).click();
+  await shot("55-microphone");
+  await page.keyboard.press("Escape");
+  await main.getByRole("button", { name: "Done Singing" }).click();
+  await page.getByRole("button", { name: "Main menu" }).click();
+  await page.getByRole("menuitem", { name: "Karaoke Recordings" }).click();
+  await page.locator(".take").waitFor();
+  await shot("56-recordings");
   await page.keyboard.press("Escape");
   await context.setOffline(true);
   await go("#/");
