@@ -19,6 +19,7 @@ pub mod share_words;
 pub mod sing;
 pub mod suggest;
 pub mod dsp;
+pub mod fx;
 pub mod karaoke;
 pub mod spleeter;
 pub mod split_queue;
