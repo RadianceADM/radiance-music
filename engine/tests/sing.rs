@@ -78,12 +78,15 @@ fn spin(ctx: &glib::MainContext, secs: f64) {
 fn song() -> String {
     let f = base().join("song.flac");
     if !f.exists() {
-        let desc = format!("audiotestsrc num-buffers=60 samplesperbuffer=4410 volume=0.1 freq=330 ! audio/x-raw,format=S16LE,rate=44100,channels=2 ! flacenc ! filesink location=\"{}\"", f.display());
-        let p = gst::parse::launch(&desc).unwrap();
+        let desc = "audiotestsrc num-buffers=60 samplesperbuffer=4410 volume=0.1 freq=330 ! audio/x-raw,format=S16LE,rate=44100,channels=2 ! flacenc ! filesink name=out";
+        let p = gst::parse::launch(desc).unwrap();
+        // (the path set here, not in the text: there, Windows' backslashes would be escapes)
+        p.downcast_ref::<gst::Bin>().unwrap().by_name("out").unwrap().set_property("location", f.to_str().unwrap());
         p.set_state(gst::State::Playing).unwrap();
         let bus = p.bus().unwrap();
-        bus.timed_pop_filtered(gst::ClockTime::from_seconds(30), &[gst::MessageType::Eos, gst::MessageType::Error]);
+        let done = bus.timed_pop_filtered(gst::ClockTime::from_seconds(30), &[gst::MessageType::Eos, gst::MessageType::Error]);
         p.set_state(gst::State::Null).unwrap();
+        assert_eq!(done.map(|m| m.type_()), Some(gst::MessageType::Eos), "the test song wasn't made");
     }
     glib::filename_to_uri(&f, None).unwrap().to_string()
 }
