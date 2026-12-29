@@ -13,6 +13,7 @@ class Parts extends AudioWorkletProcessor {
     this.frames = 0;
     this.playing = false;
     this.ticks = 0;
+    this.power = [0, 0]; // each part's, before its slider (the Mixer's meters)
     this.from(0, 0);
     this.port.onmessage = ({ data }) => {
       if (data.type === "load") {
@@ -47,7 +48,7 @@ class Parts extends AudioWorkletProcessor {
 
   process(_, outputs) {
     const [left, right] = outputs[0];
-    if (++this.ticks % 32 === 0) this.port.postMessage({ type: "at", frame: this.pos, gen: this.gen });
+    if (++this.ticks % 32 === 0) this.port.postMessage({ type: "at", frame: this.pos, gen: this.gen, power: this.power });
     // ask for more while there are under 3 s queued
     if (this.frames && !this.asked && this.ahead < 3 * sampleRate && this.pos + this.ahead < this.frames) {
       this.asked = true;
@@ -72,6 +73,11 @@ class Parts extends AudioWorkletProcessor {
         this.queue.shift();
         this.at = 0;
       }
+    }
+    for (let p = 0; p < 2; p++) {
+      let sum = 0;
+      for (let i = 0; i < want * 2; i++) sum += this.ins[p][i] * this.ins[p][i];
+      this.power[p] = sum / (want * 2);
     }
     this.mixer.process(want);
     for (let i = 0; i < want; i++) {

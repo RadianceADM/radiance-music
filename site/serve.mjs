@@ -7,16 +7,18 @@ import { fileURLToPath } from "node:url";
 
 export const root = path.dirname(fileURLToPath(import.meta.url));
 export const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" };
-const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".json": "application/json", ".onnx": "application/octet-stream" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".json": "application/json", ".onnx": "application/octet-stream", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".webmanifest": "application/manifest+json" };
 
 /** Serves `root` on 127.0.0.1. `headers(path)` adds headers; `extra(req, res)` may answer first. */
-export async function serve({ port = 0, headers = () => ISOLATED, extra } = {}) {
+export async function serve({ port = 0, headers = () => ISOLATED, extra, dir = root, prefix = "/" } = {}) {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://x");
     if (extra?.(url, res, req)) return;
-    const name = url.pathname.endsWith("/") ? url.pathname + "index.html" : url.pathname;
-    const file = path.join(root, path.normalize(decodeURIComponent(name)));
-    if (!file.startsWith(root + path.sep) || /[\\/](node_modules|e2e)[\\/]/.test(file) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    // `prefix`: served below a base path, as a site in a folder is
+    const under = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length - 1) : null;
+    const name = under?.endsWith("/") ? under + "index.html" : (under ?? "/..");
+    const file = path.join(dir, path.normalize(decodeURIComponent(name)));
+    if (!file.startsWith(dir + path.sep) || /[\\/](node_modules|e2e)[\\/]/.test(file) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
       res.writeHead(404);
       return res.end();
     }
