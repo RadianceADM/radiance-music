@@ -1,0 +1,16 @@
+{
+  "name": "radiance-music-pages",
+  "private": true,
+  "type": "module",
+  "description": "The web version's text pages (card #1816). build.mjs needs only site/'s own packages; these are for the tests.",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/pages.test.mjs",
+    "test:browser": "node test/browser.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "html-validate": "11.30.0",
+    "playwright-core": "1.65.1"
+  }
+}

@@ -1,0 +1,26 @@
+<!--{"title":"How vocal splitting works and why songs differ","description":"What Spleeter’s two models do to a song in your browser, why some recordings split cleanly and others leave traces, and how long a split takes."}-->
+<h1>How splitting works, and why some songs split better</h1>
+<p class="lead">A finished song is one mixed recording. The voice and the instruments are no longer separate, so splitting means estimating which sounds belong to the singer.</p>
+<h2>What happens</h2>
+<ol>
+<li>The app reads your file and looks at it as sound frequencies changing over time.</li>
+<li>Two models from <a href="https://github.com/deezer/spleeter">Spleeter</a>, made by Deezer, estimate how much of each frequency at each moment is voice and how much is everything else.</li>
+<li>From those estimates the app writes two parts, <b>Vocals</b> and <b>Music</b>, and keeps them in your browser.</li>
+</ol>
+<p>All of this runs on your device, on your graphics chip if the browser allows it and on the processor otherwise. The song is not sent anywhere.</p>
+<figure><img src="splitting.webp" alt="Now Playing while a song is being split, with a progress bar under the cover and in the Mixer, and lyrics beside it."><figcaption>The song plays in full while it is split.</figcaption></figure>
+<h2>Why results differ</h2>
+<p>The model has to guess wherever voice and instruments share the same frequencies at the same moment. These are the usual reasons a split is less clean:</p>
+<ul>
+<li><b>Reverb and echo on the voice.</b> The tail of the voice is spread out and may stay in the Music part.</li>
+<li><b>Backing vocals and choirs.</b> They are voices too, so some or all of them may go with the singer.</li>
+<li><b>Instruments that sound like a voice,</b> such as a lead saxophone or a singing guitar line, may be pulled into Vocals.</li>
+<li><b>Dense, loud mixes</b> leave less room to tell sounds apart.</li>
+<li><b>Poor source files,</b> with heavy compression or noise, give the model less to work with.</li>
+</ul>
+<p>A clear lead voice over sparse instruments usually splits more cleanly. If you have a better copy of a song, such as a lossless one, try that.</p>
+<h2>How long it takes</h2>
+<p>In our test on an Intel i5-9500T, a song of 3 minutes 37 seconds took about 15 seconds with 4 threads and about 31 seconds with 1. Some browsers let the app use only one core, and the app says so. The first split also downloads about 40 MB of models plus the program that runs them.</p>
+<p>A file the app has to hand to the browser to read, such as an MP3 or WAV, can be at most 30 minutes long for splitting.</p>
+<h2>Once per song</h2>
+<p>The parts are kept, so a song is split only once on this browser. Removing the song removes its parts.</p>

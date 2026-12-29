@@ -1,0 +1,64 @@
+/* The pages' own look: the app's True Black, Poppins, no script. */
+@font-face { font-family: Poppins; font-style: normal; font-weight: 400; font-display: swap; src: url("poppins-latin-400-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212; }
+@font-face { font-family: Poppins; font-style: normal; font-weight: 600; font-display: swap; src: url("poppins-latin-600-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212; }
+@font-face { font-family: Poppins; font-style: normal; font-weight: 800; font-display: swap; src: url("poppins-latin-800-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212; }
+
+:root { color-scheme: dark; --bg: #000; --card: #111; --line: #262626; --fg: #fff; --body: #dedede; --dim: #a3a3a3; --accent: #f38a35; --on-accent: #1a0f05; --accent-soft: #ffae63; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--body); font: 400 16px/1.65 Poppins, system-ui, sans-serif; overflow-wrap: break-word; }
+a { color: var(--accent-soft); text-underline-offset: 3px; }
+svg { width: 18px; height: 18px; flex: none; vertical-align: -3px; }
+:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; border-radius: 10px; }
+.skip { position: absolute; left: 8px; top: -100px; background: var(--card); padding: 8px 14px; border-radius: 10px; }
+.skip:focus { top: 8px; }
+
+header, main, footer { max-width: 760px; margin: 0 auto; padding-inline: 20px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-block: 14px; border-bottom: 1px solid var(--line); }
+nav { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+nav a, .brand, .back a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 10px; border-radius: 10px; color: var(--fg); text-decoration: none; }
+nav a:hover, .back a:hover { background: var(--card); }
+nav a[aria-current] { background: #1d1d1d; }
+.brand { font-weight: 800; padding-inline: 0; margin-right: auto; }
+.brand img { border-radius: 7px; }
+header nav { font-size: 0.88rem; }
+.languages { font-size: 0.82rem; }
+header .pages { width: 100%; margin-left: -10px; }
+.back { margin: 0; }
+.back a { padding-inline: 0; color: var(--dim); }
+
+main { padding-block: 24px 40px; }
+h1, h2, h3 { color: var(--fg); font-weight: 800; letter-spacing: -0.015em; line-height: 1.25; text-wrap: balance; }
+h1 { font-size: clamp(1.7rem, 5vw, 2.3rem); margin: 12px 0 14px; }
+h2 { font-size: 1.3rem; margin: 36px 0 8px; }
+h3 { font-size: 1.05rem; font-weight: 600; margin: 24px 0 6px; }
+.lead { font-size: 1.1rem; color: var(--fg); }
+.updated { color: var(--dim); font-size: 0.85rem; }
+b { color: var(--fg); font-weight: 600; }
+li { margin-block: 6px; }
+
+.btn { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 18px; border-radius: 99px; background: #222; color: var(--fg); font-weight: 600; text-decoration: none; }
+.btn.primary, nav a.btn.primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn:hover { filter: brightness(1.12); }
+
+figure { margin: 22px 0; }
+figure img { display: block; max-width: 100%; height: auto; margin-inline: auto; border: 1px solid var(--line); border-radius: 14px; }
+figure.phone img { max-width: min(100%, 300px); }
+figure.narrow img { max-width: min(100%, 440px); }
+figure.panel img { width: 260px; }
+figcaption { margin-top: 8px; color: var(--dim); font-size: 0.85rem; text-align: center; }
+
+table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px 9px 0; border-bottom: 1px solid var(--line); }
+th { color: var(--fg); font-weight: 600; }
+pre { background: var(--card); padding: 14px 16px; border-radius: 12px; white-space: pre-wrap; }
+code { font-size: 0.9em; }
+
+.cards { list-style: none; padding: 0; display: grid; gap: 12px; }
+.cards li { margin: 0; background: var(--card); border-radius: 14px; padding: 14px 18px; }
+.cards a { display: flex; gap: 10px; align-items: center; min-height: 32px; font-weight: 600; color: var(--fg); }
+.cards svg { color: var(--accent); }
+.cards p { margin: 2px 0 0 28px; color: var(--dim); font-size: 0.9rem; }
+
+footer { border-top: 1px solid var(--line); padding-block: 16px 32px; color: var(--dim); font-size: 0.85rem; }
+footer nav a { color: var(--body); }
+@media (max-width: 480px) { .languages a { padding-inline: 7px; } nav a { padding-inline: 8px; } .brand { font-size: 0.95rem; gap: 6px; } }
