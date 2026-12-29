@@ -13,11 +13,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use gst::prelude::*;
+use radiance_core::karaoke::session::{recording_name, rounded_off};
 
 use crate::track::Track;
-
-/// The most characters of the artist, and of the title, in a file's name.
-const NAME_PART: usize = 80;
 
 /// `path`, or with " (2)", " (3)"… before its extension while a file is there already.
 pub fn free_name(path: &Path) -> PathBuf {
@@ -34,22 +32,8 @@ pub fn free_name(path: &Path) -> PathBuf {
 
 /// The recording's file for `song`, sung at `when` (local time), in `music`'s Karaoke folder.
 pub fn file_for(music: &Path, song: &Track, when: &gst::glib::DateTime) -> PathBuf {
-    let clean = |t: &str| {
-        let mut out = String::new();
-        for c in t.chars() {
-            if "/\\:*?\"<>|".contains(c) || c.is_control() {
-                out.push_str(" - ");
-            } else {
-                out.push(c);
-            }
-        }
-        let words = out.split_whitespace().collect::<Vec<_>>().join(" ");
-        // Windows paths are short, and a name can't end in a dot or a space
-        let short: String = words.chars().take(NAME_PART).collect();
-        short.trim_end_matches(['.', ' ']).to_string()
-    };
     let stamp = when.format("%Y-%m-%d %H.%M").map(|s| s.to_string()).unwrap_or_default();
-    music.join("Karaoke").join(format!("{} - {} {stamp}.flac", clean(&song.artist), clean(&song.title)))
+    music.join("Karaoke").join(format!("{}.flac", recording_name(&song.artist, &song.title, &stamp)))
 }
 
 /// The voice's rate (mic.rs).
@@ -230,13 +214,6 @@ fn writer(path: &Path, rate: u32) -> Result<(gst::Pipeline, gst_app::AppSrc), St
 static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
 static ON: AtomicBool = AtomicBool::new(false);
 
-/// The song and a voice together can go over full: the tops are rounded off above 0.8, never cut (a crackle).
-fn rounded_off(x: f32) -> f32 {
-    const KNEE: f32 = 0.8;
-    const ROOM: f32 = 0.19;
-    let over = x.abs() - KNEE;
-    if over <= 0.0 { x } else { x.signum() * (KNEE + ROOM * (over / ROOM).tanh()) }
-}
 
 /// Starts recording Sing (the voice and the song as heard) for `song`; its file. A recording already going is
 /// finished first.

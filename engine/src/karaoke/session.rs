@@ -12,16 +12,12 @@ use radiance_core::karaoke::guide::GuideNote;
 use radiance_core::karaoke::howl::HowlState;
 use radiance_core::karaoke::key::{Key, Scale};
 use radiance_core::karaoke::score::Scorer;
+use radiance_core::karaoke::session as core;
+pub use radiance_core::karaoke::session::{lane_range, Say, LANE_AFTER, LANE_BEFORE, LATE_MS};
 
 use super::mic::{self, Mic, MicSettings, SingEvent};
 use super::{record, transpose, SongForSing};
 use crate::track::Track;
-
-/// Your own voice later than this (ms) through the app is heard as an echo.
-pub const LATE_MS: f32 = 20.0;
-/// The pitch lane: this much of the song before now and after it (s).
-pub const LANE_BEFORE: f64 = 3.0;
-pub const LANE_AFTER: f64 = 4.0;
 
 /// The mic's level now (0–1, as f32 bits), from its thread.
 static LEVEL: AtomicU32 = AtomicU32::new(0);
@@ -31,27 +27,6 @@ static STARTS: AtomicU32 = AtomicU32::new(0);
 /// The mic's loudness now, 0 to 1.
 pub fn level() -> f32 {
     f32::from_bits(LEVEL.load(Ordering::Relaxed))
-}
-
-/// What Sing says in its banner, the most pressing first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Say {
-    Howl,
-    NoMic,
-    MicLost,
-    /// The voice comes back late: the interface's own monitor is offered.
-    Late,
-}
-
-impl Say {
-    pub fn text(self) -> &'static str {
-        match self {
-            Say::Howl => "Feedback: move the mic away or turn the speakers down",
-            Say::NoMic => "No microphone found. Plug one in, then choose it in Microphone settings.",
-            Say::MicLost => "Microphone disconnected. Plug it back in: Sing carries on by itself.",
-            Say::Late => "Your voice comes back late through this output. The interface's own monitor has no delay (turn its Direct Monitor on).",
-        }
-    }
 }
 
 /// A mic started off the window's thread (drivers take their time).
@@ -255,11 +230,7 @@ impl Session {
 
     /// The Key button's words.
     pub fn key_text(&self) -> String {
-        match (self.key(), &self.data, self.all_notes) {
-            (Some(k), ..) => format!("Key: {k}"),
-            (None, None, false) => "Key: finding…".into(),
-            _ => "Key: All Notes".into(),
-        }
+        core::key_text(self.key(), self.data.is_some(), self.all_notes)
     }
 
     /// The key picked (as heard, so the song's own is that transposed back), kept for the song; None: all notes.
@@ -329,33 +300,26 @@ impl Session {
 
     /// The song was sung to its end: past (or within 2 s of) its last sung note.
     pub fn sung_through(&self) -> bool {
-        self.data.as_ref().and_then(|d| d.guide.last()).is_some_and(|n| self.last_at >= n.end - 2.0)
+        core::sung_through(self.guide(), self.last_at)
     }
 
     /// The same song started over (repeat): it was sung to its end and is at its beginning again.
     pub fn started_over(&self, at: f64) -> bool {
-        at < 5.0 && at < self.last_at - 5.0 && self.sung_through()
+        core::started_over(self.guide(), at, self.last_at)
+    }
+
+    fn guide(&self) -> &[GuideNote] {
+        self.data.as_ref().map(|d| d.guide.as_slice()).unwrap_or_default()
     }
 
     /// The guide's notes in the lane now, as heard (transposed).
     pub fn lane(&self, from: f64, to: f64) -> Vec<GuideNote> {
-        let up = self.semis as f32;
-        let notes = self.data.as_ref().map(|d| d.guide.as_slice()).unwrap_or_default();
-        notes.iter().filter(|g| g.end > from && g.start < to).map(|g| GuideNote { midi: g.midi + up, ..*g }).collect()
+        core::lane(self.guide(), self.semis, from, to)
     }
 
     /// Your line in the lane: each pitch in the octave of the guide note it's under (an octave apart is right too).
     pub fn line(&self, from: f64, to: f64) -> Vec<(f64, Option<f32>)> {
-        let lane = self.lane(from, to);
-        let middle = middle_of(&lane);
-        self.sung
-            .iter()
-            .filter(|(t, _)| *t >= from && *t <= to)
-            .map(|(t, m)| {
-                let near = lane.iter().find(|g| *t >= g.start && *t < g.end).map(|g| g.midi).unwrap_or(middle);
-                (*t, m.map(|m| folded(m, near)))
-            })
-            .collect()
+        core::line(&self.sung, &self.lane(from, to), from, to)
     }
 
     // ---- the recording
@@ -397,24 +361,6 @@ impl Drop for Session {
 pub fn scored(song_key: &str, total: u8) -> (u8, u8, bool) {
     let new = crate::db::sing_scored(song_key, total);
     (total, crate::db::sing_best(song_key).unwrap_or(total), new)
-}
-
-/// The middle of the notes shown (with none: the middle of a voice).
-fn middle_of(lane: &[GuideNote]) -> f32 {
-    let (lo, hi) = lane.iter().fold((f32::MAX, f32::MIN), |(lo, hi), g| (lo.min(g.midi), hi.max(g.midi)));
-    if lo > hi { 63.5 } else { (lo + hi) / 2.0 }
-}
-
-/// The notes the lane shows, lowest and highest: the guide's with room round them, an octave and more at least.
-pub fn lane_range(lane: &[GuideNote]) -> (f32, f32) {
-    let mid = middle_of(lane);
-    let half = lane.iter().fold(6.0f32, |a, g| a.max((g.midi - mid).abs())) + 2.0;
-    (mid - half, mid + half)
-}
-
-/// `m` in the octave nearest `near`.
-fn folded(m: f32, near: f32) -> f32 {
-    m + 12.0 * ((near - m) / 12.0).round()
 }
 
 /// Screenshots: a made-up moment (12.2 s) of a song being sung, no mic. `state`: singing, howl, lost or late.
@@ -550,13 +496,5 @@ mod tests {
         let mut next = sung();
         next.starting();
         assert!(!next.started(old, Started { output: None, mic: Err("none here".into()) }, &MicSettings::default()), "the same song sung again is another session");
-    }
-
-    #[test]
-    fn the_lane_shows_an_octave_and_more() {
-        let (lo, hi) = lane_range(&[]);
-        assert!(hi - lo >= 12.0);
-        let wide = [GuideNote { start: 0.0, end: 1.0, midi: 50.0 }, GuideNote { start: 1.0, end: 2.0, midi: 74.0 }];
-        assert_eq!(lane_range(&wide), (48.0, 76.0));
     }
 }

@@ -8,6 +8,8 @@ pub mod howl;
 pub mod key;
 pub mod pitch;
 pub mod score;
+pub mod session;
 pub mod shift;
+pub mod transpose;
 pub mod tune;
 pub mod voice;
