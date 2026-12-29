@@ -7,3 +7,6 @@ node_modules/
 # what the end-to-end run writes
 /e2e/out/
 /dist/
+# the free songs: fetched by free.mjs, never committed
+/app/public/free/
+/.free-kept/

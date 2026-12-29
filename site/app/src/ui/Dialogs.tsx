@@ -1,4 +1,6 @@
 import { lazy, useEffect, useState } from "react";
+import { Licence } from "./Licence";
+import { freeSong } from "../free/songs";
 import { AlertDialog, AlertDialogClose, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@ui-sdk/react/alert-dialog";
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "@ui-sdk/react/dialog";
 import { Check, HardDrive, PenLine, ShieldCheck, Trash2, X } from "lucide-react";
@@ -70,7 +72,7 @@ function Storage({ app }: { app: App }) {
   }, [app.library.version]);
   return (
     <Frame app={app} title={t.storage}>
-      <p><HardDrive aria-hidden="true" className="inline" /> {t.librarySize(app.library.songs.size, bytes(app.library.bytes()))}</p>
+      <p><HardDrive aria-hidden="true" className="inline" /> {t.librarySize(app.library.count(), bytes(app.library.bytes()))}</p>
       {estimate.usage !== undefined && estimate.quota !== undefined && (
         <>
           <progress aria-label={t.storage} max={estimate.quota} value={estimate.usage} />
@@ -172,6 +174,9 @@ export function Dialogs() {
         {info.map(([k, v]) => (
           <div key={k}><dt>{k}</dt><dd>{v}</dd></div>
         ))}
+        {freeSong(s.id) && (
+          <div><dt>{t.licence}</dt><dd className="free-links"><Licence id={s.id} source /></dd></div>
+        )}
       </dl>
     </Frame>
   );

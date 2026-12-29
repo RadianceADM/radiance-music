@@ -1,7 +1,7 @@
 // The window: sidebar | page (+ the side panel), the player bar below; on a narrow screen the page,
 // a mini player and tabs.
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Clock, Disc3, Heart, Home, LayoutGrid, ListMusic, ListPlus, Menu as MenuIcon, Music2, Plus, Search, User, WifiOff } from "lucide-react";
+import { Clock, Disc3, Gift, Heart, Home, LayoutGrid, ListMusic, ListPlus, Menu as MenuIcon, Music2, Plus, Search, User, WifiOff } from "lucide-react";
 import { href, useApp } from "../app";
 import { say } from "../core";
 import { t } from "../strings";
@@ -25,6 +25,8 @@ const pages = {
   playlists: () => import("../pages/Playlists"),
   search: () => import("../pages/Search"),
   menu: () => import("./menu"),
+  free: () => import("../free/FreePage"),
+  credits: () => import("../free/Credits"),
 };
 const Grid = lazy(() => pages.collections().then((m) => ({ default: m.Grid })));
 const Group = lazy(() => pages.collections().then((m) => ({ default: m.Group })));
@@ -35,6 +37,8 @@ const Playlist = lazy(() => pages.playlists().then((m) => ({ default: m.Playlist
 const LibraryHub = lazy(() => pages.playlists().then((m) => ({ default: m.LibraryHub })));
 const SearchPage = lazy(() => pages.search().then((m) => ({ default: m.Search })));
 const SongMenu = lazy(() => pages.menu().then((m) => ({ default: m.SongMenu })));
+const FreePage = lazy(() => pages.free().then((m) => ({ default: m.FreePage })));
+const Credits = lazy(() => pages.credits().then((m) => ({ default: m.Credits })));
 const SingPage = lazy(() => import("../sing/SingPage"));
 const SidePanel = lazy(() => import("./SidePanel").then((m) => ({ default: m.SidePanel })));
 
@@ -58,6 +62,7 @@ function Sidebar() {
         {link("home", t.home, Home)}
         {link("search", t.search, Search)}
         {link("playing", t.nowPlaying, Music2)}
+        {link("free", t.free, Gift)}
         <p className="nav-section">{t.library}</p>
         {link("liked", t.liked, Heart)}
         {link("history", t.history, Clock)}
@@ -93,7 +98,7 @@ function MainMenu() {
       <MenuIcon aria-hidden="true" />
     </button>
   );
-  if (!asked && !app.library.songs.size) return plain;
+  if (!asked && !app.library.count()) return plain;
   return (
     <Suspense fallback={plain}>
       <MainMenuSdk open={asked} />
@@ -113,6 +118,8 @@ function Page() {
   if (page === "group") return <Group kind={a as Kind} name={b} />;
   if (page === "playlist") return <Playlist id={Number(a)} />;
   if (page === "library") return <LibraryHub />;
+  if (page === "free") return <FreePage />;
+  if (page === "credits") return <Credits />;
   return <HomePage />;
 }
 
@@ -220,7 +227,7 @@ export function Shell() {
   const panelUsed = useRef(false);
   panelUsed.current ||= app.ui.panel;
   useKeys();
-  const hasSongs = app.library.songs.size > 0;
+  const hasSongs = app.library.count() > 0;
   useEffect(() => {
     if (hasSongs) for (const load of Object.values(pages)) void load();
   }, [hasSongs]);
@@ -286,7 +293,7 @@ export function Shell() {
         </>
       )}
       <AddInputs />
-      {app.library.songs.size > 0 && (
+      {(hasSongs || page === "free") && (
         <Suspense>
           <SongMenu />
         </Suspense>

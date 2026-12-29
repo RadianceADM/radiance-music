@@ -36,12 +36,12 @@ function engine(): Plugin {
       // the app's own files, fetched at install; engine/ is kept as it's first used
       const shell = walk(out)
         .map((f) => path.relative(out, f).split(path.sep).join("/"))
-        .filter((f) => !f.startsWith("engine/") && !f.endsWith(".wasm") && !/\.woff$/.test(f) && f !== "sw.js")
+        .filter((f) => !f.startsWith("engine/") && !f.startsWith("free/") && !f.endsWith(".wasm") && !/\.woff$/.test(f) && f !== "sw.js")
         // (the player's worklet is fetched past the service worker on some browsers: kept from the start)
         .concat(["pkg/radiance_web_bg.wasm", "pkg/radiance_web.js", "app-worklet.js", "worklet.js", "polyfill.js", "sing-worklet.js", "sing-worker.js"].map((f) => `engine/${f}`))
         .sort();
       const hash = createHash("sha256");
-      for (const f of walk(out).filter((f) => !f.includes(`${path.sep}models${path.sep}`)).sort()) hash.update(path.relative(out, f)).update(fs.readFileSync(f));
+      for (const f of walk(out).filter((f) => !f.includes(`${path.sep}models${path.sep}`) && !f.includes(`${path.sep}free${path.sep}`)).sort()) hash.update(path.relative(out, f)).update(fs.readFileSync(f));
       const sw = fs
         .readFileSync(path.join(here, "sw.template.js"), "utf8")
         .replace("__VERSION__", hash.digest("hex").slice(0, 16))

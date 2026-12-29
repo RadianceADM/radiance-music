@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import { toast } from "./ui/notify";
 import { WebEngine, type Engine } from "./audio";
 import { Db } from "./db";
+import { fetchFree, FREE } from "./free/songs";
 import { AUDIO } from "./tags";
 import { bareName, Library } from "./library";
 import { Player, type Splits } from "./player";
@@ -75,7 +76,8 @@ export class App {
 
   static async create(base: URL, engine: Engine = new WebEngine(new URL("engine/", base)), splitter: SplitPort = new FrameSplitter(new URL("engine/split.html", base))) {
     const db = await Db.open();
-    const library = new Library(db, { seconds: probeSeconds, thumb: makeThumb });
+    const library = new Library(db, { seconds: probeSeconds, thumb: makeThumb }, undefined, FREE, (song) => fetchFree(song, base));
+    library.onFull = () => toast(t.freeFull);
     const splits: Splits = {
       async list() {
         try {

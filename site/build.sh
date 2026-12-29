@@ -2,7 +2,7 @@
 # The public web version's build, on ribs02 (never a laptop). From anywhere:
 #   export CARGO_TARGET_DIR=$PWD/target; bash site/build.sh
 # Makes site/dist/ (the app), from site/pkg/ (radiance-web as WASM, with the split) and site/vendor/ort/ (onnxruntime-web's
-# files, from bun.lock). Needs what web/build.sh needs, and bun. The models go in site/models/.
+# files, from bun.lock), and the free songs (free.mjs). Needs what web/build.sh needs, and bun. The models go in site/models/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 TARGET=${CARGO_TARGET_DIR:-target}
@@ -26,5 +26,7 @@ ORT=site/node_modules/onnxruntime-web
 cp $ORT/dist/{ort.wasm.bundle.min.mjs,ort-wasm-simd-threaded.mjs,ort-wasm-simd-threaded.wasm} site/vendor/ort/
 cp $ORT/dist/{ort.webgpu.bundle.min.mjs,ort-wasm-simd-threaded.asyncify.mjs,ort-wasm-simd-threaded.asyncify.wasm} site/vendor/ort/
 echo "gzipped bytes of our .wasm:"; gzip -c site/pkg/radiance_web_bg.wasm | wc -c
+# the free songs: fetched once, checked by sha256, never in git
+"$BUN" site/free.mjs
 # the app (site/dist): static files, any base path
 (cd site && "$BUN" run typecheck && "$BUN" run build)

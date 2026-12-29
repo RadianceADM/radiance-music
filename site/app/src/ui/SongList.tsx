@@ -9,6 +9,7 @@ import { clock, t } from "../strings";
 import { Art } from "./common";
 import { toggleLike } from "./actions";
 import { songMenu } from "./menu";
+import { Licence } from "./Licence";
 import { Scroller } from "./scroller";
 
 export { Scroller };
@@ -117,13 +118,14 @@ export function SongRow({ id, index, place = "row", onPlay, onMove, onRemove, no
         </span>
         <span className="row-words">
           <span className="row-title">{s.title}</span>
-          <span className="row-sub">{now ? t.nowPlayingRow(s.byline) : s.byline || t.unknownArtist}</span>
+          <span className="row-sub">{app.library.isFetching(id) ? t.fetching : now ? t.nowPlayingRow(s.byline) : s.byline || t.unknownArtist}</span>
         </span>
       </button>
       {!side && (
         <span className="row-marks">
           {splitting !== undefined ? <span className="spinner small" role="img" aria-label={splitting === 0 ? t.splitTip : say("splitPlace", "", splitting)} /> : split && <Scissors className="split-mark" role="img" aria-label={t.splitMark} />}
-          {s.format && <span className={`pill ${s.format === "FLAC" || s.format === "WAV" ? "lossless" : ""}`}>{s.format}</span>}
+          {s.free && app.ui.route.page !== "free" && <Licence id={id} />}
+          {s.format && !s.free && <span className={`pill ${s.format === "FLAC" || s.format === "WAV" ? "lossless" : ""}`}>{s.format}</span>}
           {s.plays > 0 && <span className="dim num" title={say("counts", "", s.plays, s.skips)}>{s.plays}×</span>}
         </span>
       )}

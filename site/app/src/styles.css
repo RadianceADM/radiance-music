@@ -118,6 +118,27 @@
   .row.side { gap: 4px; padding-inline: 2px; }
   .row.side .art { width: 40px; height: 40px; }
   .row.side .row-art .row-play { inset: 11px; }
+  /* free songs: their credit is always beside them */
+  .licence { display: inline-block; padding: 2px 9px; border-radius: 99px; font-size: 0.72rem; font-weight: 700; background: var(--wash2); white-space: nowrap; }
+  .licence:hover { color: var(--accent-soft); }
+  .card > a.licence { display: inline-block; width: auto; margin-top: 4px; }
+  .card-art.free-art { display: grid; place-items: center; border-radius: 10px; color: #fff; }
+  .free-art > svg:not(.card-play) { width: 36px; height: 36px; }
+  .free-art0 { background: linear-gradient(135deg, #c2571a, #4a1d08); }
+  .free-art1 { background: linear-gradient(135deg, #2f5d8c, #101f33); }
+  .free-art2 { background: linear-gradient(135deg, #9b2d3f, #3a1016); }
+  .free-art3 { background: linear-gradient(135deg, #2c7a5b, #0d2a1f); }
+  .free-list, .credit-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .free-credit, .free-links, .np-credit { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .free-credit { padding: 4px 8px 8px 60px; }
+  .free-state { display: inline-flex; align-items: center; gap: 6px; }
+  .free-state svg { width: 15px; height: 15px; }
+  .free-offline { display: flex; align-items: center; gap: 8px; }
+  .free-offline svg { width: 18px; height: 18px; flex: none; }
+  .credit-list li { padding: 12px 14px; border-radius: 14px; background: var(--wash); display: flex; flex-direction: column; gap: 4px; }
+  .np-credit { justify-content: center; text-align: center; }
+  .bar-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .bar-left .bar-song { min-width: 0; }
   .day { height: 48px; display: flex; align-items: flex-end; padding: 0 8px 6px; font-size: 1.05rem; }
   .section-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .section-head > h2, .section-head > p { flex: 1; min-width: 160px; }

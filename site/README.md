@@ -1,7 +1,7 @@
 # The public web version (card #1816)
 
 Static files, no server logic: the desktop's screens in the browser. Add songs from this device, play,
-split and mix them; the library stays in the browser and nothing is uploaded.
+split and mix them; the library stays in the browser and nothing is uploaded. It also has a shelf of free songs (below).
 
 ## Build and run (on ribs02, never a laptop)
 
@@ -51,6 +51,22 @@ library lists, mix, effects) come from `core/` through WASM (`web/src/site.rs`),
 `[data-ad-slot]` marks where an ad may go later (Home and library pages only). They are empty and
 hidden, and nothing is loaded.
 
+## Free songs
+
+A hand-picked shelf (Home, `#/free`, credits at `#/credits`), so an empty library isn't a dead end.
+The site will carry ads, so only **CC0, public domain by the maker, or CC BY**: never NC, ND, SA or
+"personal use", no covers, and only from the artist's or label's own page. No lyrics are bundled.
+
+The catalogue is `app/src/free/catalog.json` (title, artist, licence, the artist's page, date checked,
+what was changed, sha256). The audio is never committed: `free.mjs` (run by `build.sh`) fetches what
+isn't in `/srv/build/kept/web-free-songs` on ribs02, converts to 128 kbit/s MP3 with ffmpeg, checks
+every sha256 and puts the files in `app/public/free/`. To change the songs: check each licence at its
+source, edit the catalogue, run `node site/free.mjs --update`.
+
+A free song is in the library's map but in none of its lists until it's played, liked, listed, given
+lyrics or kept; its file is fetched from our own address when first needed and kept in IndexedDB (the
+service worker leaves `free/` alone).
+
 ## Lyrics
 
 Only the person's own: the file's tags, a `.lrc` with the same name (with the song or added later), or
@@ -68,7 +84,8 @@ and deleted for good (no Trash), and lyrics have line times only (no per-word ti
 
 The first visit (an empty library) fetches under 130 KB of JavaScript, gzipped (`e2e/sing.mjs` checks
 it). UI SDK parts, the other pages, menus, dialogs and Sing come when first needed: keep them out of
-what `main.tsx` imports.
+what `main.tsx` imports. The free songs' shelf and catalogue are part of it. A visit to Home with songs
+fetches about 204 KB (the other pages and UI SDK parts come at once then).
 
 ## Stage 1's parts
 
@@ -84,7 +101,7 @@ what `main.tsx` imports.
 All on ribs02, after build.sh:
 
     (cd site && bun run typecheck && bun run test)   # store, tags, queue wiring (the real core)
-    site/e2e/run-app.sh                              # the app, then lyrics and Sing (fake mic), axe included
+    site/e2e/run-app.sh                              # the app, lyrics and Sing (fake mic), the free songs; axe included
     node site/e2e/run.mjs                            # the splitter against the desktop's parts
 
 `e2e/shots.mjs` screenshots every screen at four widths; `e2e/measure.mjs` measures split time and

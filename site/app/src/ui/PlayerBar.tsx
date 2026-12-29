@@ -7,6 +7,7 @@ import { clock, t } from "../strings";
 import { Art, IconButton, Range, useClock, useMedia } from "./common";
 import { toggleLike } from "./actions";
 import { openSing } from "./openSing";
+import { Licence } from "./Licence";
 
 export function Transport() {
   const { player } = useApp();
@@ -88,7 +89,7 @@ function NowSong() {
       <Art id={id} />
       <span className="row-words">
         <span className="row-title">{s?.title ?? t.nothingPlaying}</span>
-        {s && <span className="row-sub">{s.byline || t.unknownArtist}</span>}
+        {s && <span className="row-sub">{app.library.isFetching(s.id) ? t.fetching : s.byline || t.unknownArtist}</span>}
       </span>
     </a>
   );
@@ -110,7 +111,10 @@ export function PlayerBar() {
   const { volume, muted } = player.settings;
   return (
     <footer className="playbar" aria-label={t.playing}>
-      <NowSong />
+      <div className="bar-left">
+        <NowSong />
+        <Licence id={player.current} />
+      </div>
       <div className="bar-middle">
         <Transport />
         <Seek />
@@ -135,6 +139,7 @@ export function MiniPlayer() {
   return (
     <div className="mini" aria-label={t.playing} role="region">
       <NowSong />
+      <Licence id={player.current} />
       <Like />
       {roomy && (
         <IconButton label={t.previous} onClick={() => void player.skip(-1)}>

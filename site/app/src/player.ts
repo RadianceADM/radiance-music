@@ -49,6 +49,8 @@ export class Player {
   private told = 0;
   /** Where to start the current song when it isn't loaded yet (restored after a reload). */
   private cued: number | null = null;
+  /** The song the engine holds (a free one may still be on its way). */
+  private loaded: string | null = null;
   private asked = new Set<string>();
   private allowing: Promise<boolean> | null = null;
 
@@ -159,10 +161,16 @@ export class Player {
     this.current = id;
     this.changed();
     try {
+      // a free song still to be fetched: the song before stops at once
+      if (!this.library.isKept(id)) {
+        this.engine.unload();
+        this.loaded = null;
+      }
       const file = await this.library.file(id);
       if (turn !== this.turn) return;
       if (!file) throw new Error(t.fileGone);
       await this.engine.load(file, at);
+      this.loaded = id;
       const parts = this.split.has(id) ? await this.splits.get(id) : null;
       if (turn !== this.turn) return;
       this.engine.setParts(parts);
@@ -173,7 +181,8 @@ export class Player {
       }
     } catch (e) {
       if (turn !== this.turn) return;
-      this.ui.toast(t.cantPlay(this.library.get(id)?.title ?? "", (e as Error).message));
+      // (a browser that only plays right after a press: it's ready, and Play starts it)
+      if ((e as Error).name !== "NotAllowedError") this.ui.toast(t.cantPlay(this.library.get(id)?.title ?? "", (e as Error).message));
     }
     this.queueChanged();
   }
@@ -181,6 +190,8 @@ export class Player {
   async toggle() {
     if (!this.current) return;
     if (this.cued !== null) return this.playCurrent(this.cued);
+    // nothing loaded (a free song that couldn't be fetched): try again
+    if (this.loaded !== this.current) return this.playCurrent();
     if (this.engine.playing) {
       this.engine.pause();
       await this.save();
@@ -207,6 +218,7 @@ export class Player {
     this.turn++;
     this.current = null;
     this.cued = null;
+    this.loaded = null;
     this.engine.unload();
     this.changed();
   }

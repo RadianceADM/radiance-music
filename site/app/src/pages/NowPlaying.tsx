@@ -12,6 +12,8 @@ import { LyricsAndQueue, Seek, Transport } from "../ui/PlayerBar";
 import { toggleLike } from "../ui/actions";
 import { Heart } from "lucide-react";
 import { AddButtons } from "../ui/Add";
+import { Licence } from "../ui/Licence";
+import { freeSong } from "../free/songs";
 
 export function NowPlaying() {
   const app = useApp();
@@ -28,7 +30,7 @@ export function NowPlaying() {
       {!s ? (
         <Empty icon={<Music2 />} title={t.nothingPlaying}>
           <p className="caption">{t.nothingPlayingHint}</p>
-          {!library.songs.size && <AddButtons />}
+          {!library.count() && <AddButtons />}
         </Empty>
       ) : (
         <div className="np-body">
@@ -47,6 +49,12 @@ export function NowPlaying() {
                 </IconButton>
               </div>
             </div>
+            {freeSong(id) && (
+              <p className="np-credit caption">
+                <span>“{s.title}” {t.by(s.artist)}</span>
+                <Licence id={id} source />
+              </p>
+            )}
             {narrow && (
               <>
                 <Seek />

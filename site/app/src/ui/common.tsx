@@ -6,6 +6,12 @@ const loadRich = () => import("./rich");
 const TipButton = lazy(() => loadRich().then((m) => ({ default: m.TipButton })));
 const SdkRange = lazy(() => loadRich().then((m) => ({ default: m.SdkRange })));
 
+/** Something to control: a song in the library, or one playing. */
+function useHasSongs() {
+  const app = useApp();
+  return app.library.count() > 0 || !!app.player.current;
+}
+
 /** An icon-only control: named for screen readers, with its name as a tooltip. */
 export function IconButton({ label, children, className = "", ...rest }: ComponentProps<"button"> & { label: string; children: ReactNode }) {
   const props = { ...rest, className: `icon-btn ${className}` };
@@ -15,7 +21,7 @@ export function IconButton({ label, children, className = "", ...rest }: Compone
     </button>
   );
   // (an empty library's first visit fetches nothing it doesn't need)
-  if (!useApp().library.songs.size) return plain;
+  if (!useHasSongs()) return plain;
   return (
     <Suspense fallback={plain}>
       <TipButton label={label} {...props}>
@@ -50,7 +56,7 @@ export function Range(props: RangeProps) {
       </div>
     </div>
   );
-  if (!useApp().library.songs.size) return plain;
+  if (!useHasSongs()) return plain;
   return (
     <Suspense fallback={plain}>
       <SdkRange {...props} />

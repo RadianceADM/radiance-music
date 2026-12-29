@@ -48,7 +48,7 @@ export function Search() {
         </div>
       )}
       <AdSlot name="search" />
-      {!library.songs.size ? (
+      {!library.count() ? (
         <Empty icon={<Music2 />} title={t.libraryEmpty}><AddButtons /></Empty>
       ) : (
         <section aria-label={t.results} data-results="library">

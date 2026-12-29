@@ -2,6 +2,7 @@
 // written through to IndexedDB.
 import { wasm, words } from "./core";
 import type { Db } from "./db";
+import type { FreeSong } from "./free/songs";
 import { readTags, type Tags } from "./tags";
 
 export interface Song {
@@ -22,6 +23,8 @@ export interface Song {
   skips: number;
   cover: boolean;
   lyrics: string;
+  /** One of the free songs: known without being added, its file fetched when first needed. */
+  free?: boolean;
 }
 
 export interface Shown extends Song {
@@ -75,12 +78,38 @@ export class Library {
   private rules = new wasm.WebLibrary();
   private stale = true;
   private lists = new Map<string, unknown>();
+  private fetching = new Map<string, Promise<File>>();
+  /** Removals so far: a file that arrives after its song was removed isn't kept. */
+  private removals = 0;
+  /** A free song fetched with no room to keep it. */
+  onFull = () => {};
 
-  constructor(private db: Db, private probe: Probe, private now = () => Date.now()) {}
+  constructor(
+    private db: Db,
+    private probe: Probe,
+    private now = () => Date.now(),
+    private free: readonly FreeSong[] = [],
+    private fetchFree: (song: FreeSong) => Promise<File> = () => Promise.reject(new Error("no free songs here")),
+  ) {}
+
+  /** A free song as nobody touched it: playable, but not yet part of the library's lists. */
+  private untouched(f: FreeSong): Song {
+    return { id: f.sha256, title: f.title, artist: f.artist, album: f.album, genres: [f.genre], track: 0, seconds: f.seconds, format: "MP3", size: 0, file: f.file, added: 0, liked: 0, plays: 0, skips: 0, cover: false, lyrics: "", free: true };
+  }
+
+  private withFree(songs: Song[]) {
+    const have = new Set(songs.map((s) => s.id));
+    return [...songs, ...this.free.filter((f) => !have.has(f.sha256)).map((f) => this.untouched(f))];
+  }
+
+  /** Added by the person, or a free song they played, liked, listed, edited or kept. */
+  private mine(s: Song) {
+    return !s.free || s.added > 0;
+  }
 
   async load() {
     const songs = await this.db.all<Song>("songs");
-    this.index(songs);
+    this.index(this.withFree(songs));
     this.playlists = await this.db.all<Playlist>("playlists");
     this.history = (await this.db.all<Play>("plays")).reverse().slice(0, HISTORY);
     this.changed();
@@ -117,12 +146,12 @@ export class Library {
   }
 
   private where(keep: (s: Shown) => boolean, by: (s: Shown) => number) {
-    return [...this.songs.values()].filter(keep).sort((a, b) => by(b) - by(a)).map((s) => s.id);
+    return [...this.songs.values()].filter((s) => this.mine(s) && keep(s)).sort((a, b) => by(b) - by(a)).map((s) => s.id);
   }
 
   /** Every song, A to Z. */
   all() {
-    return this.memo("all", () => this.rules.az([...this.songs.keys()]));
+    return this.memo("all", () => this.rules.az([...this.songs.values()].filter((s) => this.mine(s)).map((s) => s.id)));
   }
   /** Liked, newest first. */
   liked() {
@@ -168,6 +197,10 @@ export class Library {
   counts() {
     return JSON.stringify(Object.fromEntries([...this.songs.values()].filter((s) => s.plays || s.skips).map((s) => [s.id, [s.plays, s.skips]])));
   }
+  /** How many songs the library holds (an untouched free song isn't one). */
+  count() {
+    return this.all().length;
+  }
   bytes() {
     return [...this.songs.values()].reduce((n, s) => n + s.size, 0);
   }
@@ -176,7 +209,7 @@ export class Library {
   async add(file: File, lrc?: string): Promise<{ id: string; added: boolean }> {
     const id = await sha256(file);
     const have = this.songs.get(id);
-    if (have) {
+    if (have && this.mine(have)) {
       if (lrc && !have.lyrics) await this.save(id, { lyrics: lrc });
       return { id, added: false };
     }
@@ -213,8 +246,54 @@ export class Library {
     return { id, added: true };
   }
 
-  file(id: string) {
-    return this.db.get<File>("files", id);
+  /** The song's file; a free song's is fetched the first time and kept when there's room. */
+  async file(id: string): Promise<File | undefined> {
+    const before = this.removals;
+    const kept = await this.db.get<File>("files", id);
+    if (kept) return kept;
+    const s = this.songs.get(id);
+    const free = s?.free ? this.free.find((f) => f.sha256 === id) : undefined;
+    if (!free) return undefined;
+    let got = this.fetching.get(id);
+    if (!got) {
+      got = this.fetchAndKeep(free, before).finally(() => {
+        this.fetching.delete(id);
+        this.changed();
+      });
+      this.fetching.set(id, got);
+      this.changed();
+    }
+    return got;
+  }
+
+  private async fetchAndKeep(free: FreeSong, before: number) {
+    const id = free.sha256;
+    const blob = await this.fetchFree(free);
+    if ((await sha256(blob)) !== id) throw new Error("It arrived damaged. Try again.");
+    // removed while it was on its way: play it if still asked for, keep nothing
+    const s = this.songs.get(id);
+    if (!s || (this.removals !== before && !this.mine(s))) return blob;
+    try {
+      const { credit: _c, byline: _b, artists: _a, ...plain } = s;
+      const added = s.added || this.now();
+      await this.db.write(["songs", "files"], (of) => {
+        of("songs").put({ ...plain, added, size: blob.size });
+        of("files").put(blob, id);
+      });
+      Object.assign(this.songs.get(id)!, { added, size: blob.size });
+    } catch (e) {
+      if ((e as Error).name !== "QuotaExceededError") throw e;
+      this.onFull();
+    }
+    return blob;
+  }
+
+  /** Whether the file is on this device (every added song's is). */
+  isKept(id: string) {
+    return !!this.songs.get(id)?.size;
+  }
+  isFetching(id: string) {
+    return this.fetching.has(id);
   }
   cover(id: string, small: boolean) {
     return small ? this.db.get<Blob>("thumbs", id).then((t) => t ?? this.db.get<Blob>("covers", id)) : this.db.get<Blob>("covers", id);
@@ -244,8 +323,18 @@ export class Library {
     const s = this.songs.get(id);
     if (!s) return;
     Object.assign(s, change);
+    if (s.free) s.added ||= this.now();
     const { credit: _c, byline: _b, artists: _a, ...plain } = s;
     await this.db.put("songs", plain);
+  }
+
+  /** An untouched free song put somewhere of the person's own joins the library. */
+  private async touch(id: string) {
+    const s = this.songs.get(id);
+    if (s?.free && !s.added) {
+      await this.save(id, {});
+      this.lists.clear();
+    }
   }
 
   async setLiked(id: string, on: boolean) {
@@ -271,6 +360,7 @@ export class Library {
   }
 
   async remove(id: string) {
+    this.removals++;
     const plays = this.history.filter((p) => p.song === id);
     const lists = this.playlists.filter((p) => p.songs.includes(id));
     for (const p of lists) p.songs = p.songs.filter((s) => s !== id);
@@ -280,21 +370,25 @@ export class Library {
       for (const p of lists) of("playlists").put(p);
     });
     this.history = this.history.filter((p) => p.song !== id);
+    const free = this.free.find((f) => f.sha256 === id);
     this.songs.delete(id);
+    // a free song stays on the shelf, as new
+    if (free) this.songs.set(id, { ...this.untouched(free), credit: "", byline: "", artists: [] });
     this.stale = true;
     this.changed();
   }
 
   async removeAll() {
+    this.removals++;
     await this.db.clear();
-    this.songs.clear();
+    this.index(this.withFree([]));
     this.playlists = [];
     this.history = [];
-    this.stale = true;
     this.changed();
   }
 
   async newPlaylist(name: string, songs: string[] = []) {
+    for (const song of songs) await this.touch(song);
     const list = { name: name.trim(), songs };
     const id = await this.db.add("playlists", list);
     this.playlists.push({ id, ...list });
@@ -313,6 +407,7 @@ export class Library {
   async addToPlaylist(id: number, song: string) {
     const p = this.playlists.find((p) => p.id === id);
     if (!p || p.songs.includes(song)) return false;
+    await this.touch(song);
     await this.keep(id, (p) => (p.songs = [...p.songs, song]));
     return true;
   }

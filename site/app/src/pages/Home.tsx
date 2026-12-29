@@ -7,6 +7,7 @@ import { say } from "../core";
 import { t } from "../strings";
 import { AdSlot, Art, useCover } from "../ui/common";
 import { AddButtons } from "../ui/Add";
+import { Shelf } from "../free/Shelf";
 
 function Fan({ id, i }: { id: string; i: number }) {
   const url = useCover(id);
@@ -23,7 +24,7 @@ export function Home() {
   const mix = picks && picks.every((id) => library.songs.has(id)) && picks.length === made.length ? picks : made;
   const covers = (mix.length ? mix : library.recentlyAdded()).slice(0, 4);
   const wash = useCover(covers[0]);
-  const empty = !library.songs.size;
+  const empty = !library.count();
   return (
     <div className="page home">
       <h1 className="sr-only">{t.home}</h1>
@@ -48,11 +49,13 @@ export function Home() {
         <div className="fans" aria-hidden="true">{covers.map((id, i) => <Fan key={id} id={id} i={i} />)}</div>
       </div>
       <AdSlot name="home-top" />
+      {empty && <Shelf />}
       {!empty && (
         <Suspense>
           <HomeRows mix={mix} made={made} onPicks={setPicks} />
         </Suspense>
       )}
+      {!empty && <Shelf />}
       {empty && <p className="dim stays">{t.stays}</p>}
     </div>
   );

@@ -1,5 +1,5 @@
 // A playlist's page, and (on a narrow screen) the Library tab that lists what the sidebar does.
-import { Clock, Disc3, HardDrive, Heart, LayoutGrid, ListMusic, ListPlus, Pencil, Play, Shuffle, Trash2, User } from "lucide-react";
+import { Clock, Disc3, HardDrive, Heart, LayoutGrid, ListMusic, ListPlus, Pencil, Play, Shuffle, Trash2, User, Gift } from "lucide-react";
 import { href, useApp } from "../app";
 import { say, words } from "../core";
 import { t } from "../strings";
@@ -63,6 +63,7 @@ export function LibraryHub() {
             ["albums", t.albums, Disc3],
             ["artists", t.artists, User],
             ["genres", t.genres, LayoutGrid],
+            ["free", t.free, Gift],
           ] as const
         ).map(([to, label, Icon]) => (
           <a key={to} href={href(to)}><Icon aria-hidden="true" /><span>{label}</span></a>

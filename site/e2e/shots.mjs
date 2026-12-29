@@ -1,5 +1,6 @@
 // Screenshots of every screen at 1440, 1024, 768 and 390 wide, for looking at against the desktop's.
 // SONGS: openly licensed audio files (they're added to a fresh library). OUT: where they go.
+// Without SONGS: only the free songs' screens (the site's own shelf).
 import fs from "node:fs";
 import path from "node:path";
 import { serve, root } from "../serve.mjs";
@@ -15,7 +16,68 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME, args
 const errors = [];
 const settle = (page, ms = 700) => page.waitForTimeout(ms);
 
-for (const [w, h] of [[1440, 900], [1024, 768], [768, 1024], [390, 844]]) {
+const SIZES = [[1440, 900], [1024, 768], [768, 1024], [390, 844]];
+
+/** A visitor with nothing and the free songs: the shelf, the pages, a song playing, Sing on it. */
+async function freeShots(w, h) {
+  const touch = w < 900;
+  const context = await browser.newContext({ permissions: ["microphone"], viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" });
+  // an output slow enough for Sing to say so
+  await context.addInitScript(() => Object.defineProperty(AudioContext.prototype, "outputLatency", { configurable: true, get: () => 0.08 }));
+  const page = await context.newPage();
+  page.on("pageerror", (e) => errors.push(`${w}: ${e.message}`));
+  const main = page.locator("main");
+  const shot = async (name) => {
+    await settle(page);
+    const over = await page.evaluate(() => [...document.querySelectorAll("main, body, .playbar, .sidebar, .mini")].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.className || e.tagName));
+    if (over.length) errors.push(`${w} ${name}: wider than the screen: ${over}`);
+    await page.screenshot({ path: path.join(OUT, `${w}-${name}.png`) });
+  };
+  const go = async (hash) => {
+    await page.evaluate((h) => (location.hash = h), hash);
+    await settle(page, 400);
+  };
+  const scroll = (to) => main.evaluate((m, to) => (m.scrollTop = to), to);
+  await page.goto(url);
+  await page.waitForSelector("body[data-ready]");
+  await shot("60-home-shelf-empty");
+  await main.getByRole("region", { name: "Free songs" }).scrollIntoViewIfNeeded();
+  await shot("60-home-shelf");
+  await go("#/free");
+  await shot("61-free");
+  await main.locator(".free-list .row-main").first().click();
+  await page.waitForFunction(() => !document.querySelector(".row-sub")?.textContent.includes("Fetching"));
+  await shot("62-free-playing");
+  await scroll(1e6);
+  await shot("62-free-end");
+  await go("#/");
+  await shot("63-home-after-a-song");
+  await go("#/playing");
+  await shot("64-now-playing-free");
+  if (touch) {
+    await main.locator(".np-credit").scrollIntoViewIfNeeded();
+    await shot("64-now-playing-credit");
+  }
+  await go("#/credits");
+  await shot("65-credits");
+  await go("#/playing");
+  await page.getByRole("button", { name: /^Sing:/ }).first().click();
+  await main.getByRole("button", { name: "Headphones" }).click();
+  await page.getByRole("button", { name: "Download and split" }).click();
+  await main.getByText("a little late in a browser").waitFor({ timeout: 600_000 });
+  await page.evaluate(() => document.querySelectorAll(".toast button").forEach((b) => b.click()));
+  await shot("66-sing-late");
+  await main.getByRole("button", { name: "Done Singing" }).click();
+  await context.setOffline(true);
+  await go("#/free");
+  await scroll(0);
+  await shot("67-free-offline");
+  await context.close();
+  console.log(w, "free done");
+}
+for (const [w, h] of SIZES) await freeShots(w, h);
+
+for (const [w, h] of SONGS ? SIZES : []) {
   const touch = w < 900;
   const context = await browser.newContext({ permissions: ["microphone"], viewport: { width: w, height: h }, hasTouch: touch, isMobile: touch, reducedMotion: "reduce", deviceScaleFactor: 1 });
   const page = await context.newPage();

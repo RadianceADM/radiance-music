@@ -9,3 +9,4 @@ rm -f e2e/out/fail.png
 bash e2e/songs.sh "$SONGS"
 node e2e/app.mjs
 node e2e/sing.mjs
+node e2e/free.mjs

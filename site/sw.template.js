@@ -51,6 +51,8 @@ async function page(request) {
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== root.origin || !url.pathname.startsWith(root.pathname)) return;
+  // the free songs' files are the library's to keep (IndexedDB), not the cache's
+  if (url.pathname.startsWith(`${root.pathname}free/`)) return;
   if (e.request.mode === "navigate") return e.respondWith(page(e.request));
   const name = url.pathname.includes("/engine/models/") ? MODELS : CACHE;
   e.respondWith(
