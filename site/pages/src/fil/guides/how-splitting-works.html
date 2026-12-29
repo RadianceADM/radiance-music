@@ -1,0 +1,26 @@
+<!--{"title":"Paano gumagana ang pag-split ng boses at musika","description":"Ang ginagawa ng dalawang model ng Spleeter sa kanta sa inyong browser, bakit malinis ang iba at may bakas ang iba, at gaano katagal."}-->
+<h1>Paano gumagana ang pag-split, at bakit mas malinis sa ibang kanta</h1>
+<p class="lead">Iisang pinaghalong recording ang tapos na kanta. Hindi na hiwalay ang boses at mga instrumento, kaya ang pag-split ay pagtantiya kung aling tunog ang sa mang-aawit.</p>
+<h2>Ang nangyayari</h2>
+<ol>
+<li>Binabasa ng app ang file at tinitingnan ito bilang mga frequency na nagbabago sa paglipas ng oras.</li>
+<li>Tinatantiya ng dalawang model ng <a href="https://github.com/deezer/spleeter">Spleeter</a>, na gawa ng Deezer, kung gaano karami sa bawat frequency sa bawat sandali ang boses at gaano ang iba pa.</li>
+<li>Mula roon, isinusulat ng app ang dalawang bahagi, <b>Vocals</b> at <b>Music</b>, at iniingatan sa browser.</li>
+</ol>
+<p>Sa inyong device po nangyayari ang lahat, sa graphics chip kung pinapayagan ng browser at sa processor kung hindi. Walang pinadadalhan ng kanta.</p>
+<figure><img src="splitting.webp" alt="Now Playing habang ini-split ang kanta, may progress bar sa ilalim ng cover at sa Mixer, at lyrics sa tabi."><figcaption>Buo pang tumutugtog ang kanta habang ini-split.</figcaption></figure>
+<h2>Bakit iba-iba ang resulta</h2>
+<p>Napipilitang manghula ang model kapag sabay na nasa iisang frequency ang boses at instrumento. Ito ang karaniwang dahilan ng hindi gaanong malinis na split:</p>
+<ul>
+<li><b>Reverb at echo sa boses.</b> Kalat ang buntot ng boses at puwedeng maiwan sa Music.</li>
+<li><b>Mga backing vocal at koro.</b> Boses din ang mga ito, kaya puwedeng sumama sa mang-aawit ang ilan o lahat.</li>
+<li><b>Instrumentong parang boses,</b> gaya ng saxophone o gitarang nangunguna, na puwedeng mahila sa Vocals.</li>
+<li><b>Siksik at malakas na mix,</b> na mahirap paghiwalayin.</li>
+<li><b>Mahinang kalidad ng file,</b> na sobrang na-compress o maingay.</li>
+</ul>
+<p>Karaniwang mas malinis ang split ng malinaw na boses sa kakaunting instrumento. Kung may mas magandang kopya, gaya ng lossless, subukan po iyon.</p>
+<h2>Gaano katagal</h2>
+<p>Sa aming pagsubok sa Intel i5-9500T, ang kantang 3 minuto at 37 segundo ay inabot ng mga 15 segundo sa 4 na thread at mga 31 segundo sa 1. Isang core lang ang ipinagagamit ng ibang browser, at sinasabi iyon ng app. Sa unang split, may download din na mga 40 MB ng model at ang program na nagpapatakbo sa mga ito.</p>
+<p>Hanggang 30 minuto lang ang puwedeng i-split sa mga file na browser ang bumabasa, gaya ng MP3 o WAV.</p>
+<h2>Isang beses bawat kanta</h2>
+<p>Iniingatan ang mga bahagi, kaya isang beses lang ini-split ang kanta sa browser na ito. Kapag inalis ang kanta, kasama ang mga bahagi.</p>
