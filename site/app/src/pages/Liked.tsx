@@ -57,8 +57,10 @@ export function Liked() {
       </div>
       <div className="section-head">
         <p className="dim">{all.length ? t.likedCount(all.length, bytes(library.bytes())) : t.likedEmpty}</p>
-        <button type="button" className="btn primary" disabled={!shown.length} onClick={() => void player.playList(shown, 0)}><Play aria-hidden="true" />{t.play}</button>
-        <button type="button" className="btn" disabled={!shown.length} onClick={() => void player.playShuffled(shown)}><Shuffle aria-hidden="true" />{t.shuffle}</button>
+        <div className="buttons">
+          <button type="button" className="btn primary" disabled={!shown.length} onClick={() => void player.playList(shown, 0)}><Play aria-hidden="true" />{t.play}</button>
+          <button type="button" className="btn" disabled={!shown.length} onClick={() => void player.playShuffled(shown)}><Shuffle aria-hidden="true" />{t.shuffle}</button>
+        </div>
       </div>
       <AdSlot name="liked" />
       {!all.length ? (

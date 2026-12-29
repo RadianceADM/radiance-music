@@ -121,6 +121,7 @@
   .day { height: 48px; display: flex; align-items: flex-end; padding: 0 8px 6px; font-size: 1.05rem; }
   .section-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .section-head > h2, .section-head > p { flex: 1; min-width: 160px; }
+  .section-head > .buttons { margin: 0; flex-wrap: nowrap; }
   .search-box { position: relative; display: flex; align-items: center; gap: 10px; padding: 4px 14px; border-radius: 99px; background: var(--wash); }
   .search-box:focus-within { outline: 2px solid var(--accent-soft); }
   .search-box input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; padding: 7px 0; }
@@ -136,7 +137,7 @@
 
   /* home */
   .hero { position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: center; gap: 24px; min-height: 260px; padding: 34px 40px; border-radius: 26px; background: linear-gradient(135deg, #9b2d3f, #3a1016); }
-  .hero-wash { position: absolute; inset: -15%; width: 130%; height: 130%; object-fit: cover; filter: blur(46px) saturate(1.3); z-index: -2; }
+  .hero-wash { position: absolute; max-width: none; inset: -15%; width: 130%; height: 130%; object-fit: cover; filter: blur(46px) saturate(1.3); z-index: -2; }
   .hero::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(to right, rgb(0 0 0 / 0.85), rgb(0 0 0 / 0.55) 45%, rgb(0 0 0 / 0.1)); }
   .hero-words { flex: 1; min-width: 0; }
   .hero-title { font-size: 2.5rem; font-weight: 800; letter-spacing: -0.03em; line-height: 1.15; }
@@ -225,11 +226,12 @@
   .np { position: relative; isolation: isolate; height: calc(100% - 8px); margin: 0 8px 8px; border-radius: 14px; overflow: hidden; background: var(--view); }
   .np.full { height: 100%; margin: 0; border-radius: 0; background: #000; }
   .np-backdrop { position: absolute; inset: 0; z-index: -1; overflow: hidden; }
-  .np-backdrop img { position: absolute; inset: -25%; width: 150%; height: 150%; object-fit: cover; filter: blur(70px) saturate(1.35); animation: drift 38s ease-in-out infinite alternate; }
+  .np-backdrop img { position: absolute; max-width: none; inset: -25%; width: 150%; height: 150%; object-fit: cover; filter: blur(70px) saturate(1.35); animation: drift 38s ease-in-out infinite alternate; }
   .np-backdrop img + img { opacity: 0.55; animation: drift 53s ease-in-out infinite alternate-reverse; }
   .np-backdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to bottom, rgb(0 0 0 / 0.42), rgb(0 0 0 / 0.64)); }
   @keyframes drift { from { transform: translate(-6%, -4%) rotate(-8deg) scale(1.02); } to { transform: translate(6%, 5%) rotate(9deg) scale(1.18); } }
   .np > .empty { height: 100%; color: #fff; }
+  .np .empty, .np .empty .dim { color: rgb(255 255 255 / 0.85); }
   .np-body { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; height: 100%; padding: 24px 32px; }
   .np-left { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; min-height: 0; min-width: 0; }
   .np-art { position: relative; width: min(100%, 540px, 62vh); aspect-ratio: 1; flex: none; border-radius: 16px; overflow: hidden; background: rgb(255 255 255 / 0.08); box-shadow: 0 12px 40px rgb(0 0 0 / 0.45); display: grid; place-items: center; }
@@ -261,7 +263,7 @@
   .menu-line { height: 1px; margin: 5px 4px; background: var(--wash2); border: 0; }
   .backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 0.6); }
   .dialog::backdrop, .sheet::backdrop { background: rgb(0 0 0 / 0.6); }
-  .dialog { margin: auto; width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; padding: 22px; border-radius: 18px; background: var(--pop); color: var(--fg); border: 1px solid var(--wash2); }
+  .dialog { position: fixed; inset: 0; height: fit-content; margin: auto; width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; padding: 22px; border-radius: 18px; background: var(--pop); color: var(--fg); border: 1px solid var(--wash2); }
   .dialog[open], .dialog form { display: flex; flex-direction: column; gap: 14px; }
   .dialog-title { font-size: 1.2rem; font-weight: 800; }
   .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }

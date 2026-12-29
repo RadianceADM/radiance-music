@@ -107,7 +107,7 @@ export function SongMenu() {
   const app = useApp();
   return (
     <Menu controller={songMenu} onAction={(value) => run(app, songMenu.getPayload() as SongPlace, value)}>
-      <MenuContent<SongPlace> className="menu">{(state) => (state.payload ? <Items app={app} song={state.payload as SongPlace} /> : null)}</MenuContent>
+      <MenuContent<SongPlace> className="menu" collisionPadding={8}>{(state) => (state.payload ? <Items app={app} song={state.payload as SongPlace} /> : null)}</MenuContent>
     </Menu>
   );
 }
