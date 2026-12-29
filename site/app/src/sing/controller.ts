@@ -2,7 +2,7 @@
 // Headphones or Speakers the first time, a song not split yet split first, the mic through the apps'
 // voice chain in the audio thread, the key and guide, the score, the take. The mic is asked for only
 // once Sing is pressed, and let go (every track stopped) when Sing closes.
-import { toast } from "@ui-sdk/react/toast";
+import { toast } from "../ui/notify";
 import { parseRoute, type App } from "../app";
 import { wasm } from "../core";
 import { w } from "./words";

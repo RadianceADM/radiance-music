@@ -6,7 +6,7 @@ import { say, words } from "../core";
 import { t } from "../strings";
 import { AdSlot, Art, Empty } from "../ui/common";
 import { ROW, Scroller, SongList, SongRow, Virtual } from "../ui/SongList";
-import { GroupCard } from "./Home";
+import { GroupCard } from "./HomeRows";
 
 export type Kind = "albums" | "artists" | "genres";
 

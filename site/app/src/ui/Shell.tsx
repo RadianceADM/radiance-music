@@ -1,27 +1,40 @@
 // The window: sidebar | page (+ the side panel), the player bar below; on a narrow screen the page,
 // a mini player and tabs.
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@ui-sdk/react/menu";
-import { ToastRegion, Toast, ToastClose, ToastDescription, ToastTitle } from "@ui-sdk/react/toast";
-import { Check, Circle, Clock, Disc3, FolderPlus, HardDrive, Heart, Home, Info, Keyboard, LayoutGrid, ListMusic, ListPlus, Menu as MenuIcon, Mic, MicVocal, Music2, Plus, Search, User, WifiOff, X } from "lucide-react";
+import { Clock, Disc3, Heart, Home, LayoutGrid, ListMusic, ListPlus, Menu as MenuIcon, Music2, Plus, Search, User, WifiOff } from "lucide-react";
 import { href, useApp } from "../app";
 import { say } from "../core";
 import { t } from "../strings";
-import { Grid, Group, History, type Kind } from "../pages/Collections";
+import type { Kind } from "../pages/Collections";
 import { Home as HomePage } from "../pages/Home";
-import { Liked } from "../pages/Liked";
-import { fullScreen, NowPlaying } from "../pages/NowPlaying";
-import { LibraryHub, Playlist } from "../pages/Playlists";
-import { Search as SearchPage } from "../pages/Search";
-import { AddInputs, canPickFolder, pickFiles, pickFolder } from "./Add";
+import { fullScreen } from "../pages/fullScreen";
+import { AddInputs, pickFiles } from "./Add";
 import { IconButton, useMedia } from "./common";
-import { newPlaylist, SongMenu } from "./menu";
+import { newPlaylist } from "./actions";
 import { Mixer } from "./Mixer";
 import { MiniPlayer, PlayerBar, Tabs } from "./PlayerBar";
-import { Scroller } from "./SongList";
+import { Scroller } from "./scroller";
 
 // fetched when first needed (the first visit stays small); the service worker has them offline
 const Dialogs = lazy(() => import("./Dialogs").then((m) => ({ default: m.Dialogs })));
+// the other pages and the song menu: with the first song, so they open at once
+const pages = {
+  collections: () => import("../pages/Collections"),
+  liked: () => import("../pages/Liked"),
+  playing: () => import("../pages/NowPlaying"),
+  playlists: () => import("../pages/Playlists"),
+  search: () => import("../pages/Search"),
+  menu: () => import("./menu"),
+};
+const Grid = lazy(() => pages.collections().then((m) => ({ default: m.Grid })));
+const Group = lazy(() => pages.collections().then((m) => ({ default: m.Group })));
+const History = lazy(() => pages.collections().then((m) => ({ default: m.History })));
+const Liked = lazy(() => pages.liked().then((m) => ({ default: m.Liked })));
+const NowPlaying = lazy(() => pages.playing().then((m) => ({ default: m.NowPlaying })));
+const Playlist = lazy(() => pages.playlists().then((m) => ({ default: m.Playlist })));
+const LibraryHub = lazy(() => pages.playlists().then((m) => ({ default: m.LibraryHub })));
+const SearchPage = lazy(() => pages.search().then((m) => ({ default: m.Search })));
+const SongMenu = lazy(() => pages.menu().then((m) => ({ default: m.SongMenu })));
 const SingPage = lazy(() => import("../sing/SingPage"));
 const SidePanel = lazy(() => import("./SidePanel").then((m) => ({ default: m.SidePanel })));
 
@@ -68,40 +81,23 @@ function Sidebar() {
   );
 }
 
+const loadMenu = () => import("./MainMenu");
+const MainMenuSdk = lazy(loadMenu);
+
+/** The main menu: its code with the first click (or once there are songs). */
 function MainMenu() {
   const app = useApp();
-  const act = (value: string) => {
-    if (value === "add") pickFiles();
-    else if (value === "folder") pickFolder();
-    else if (value === "stone" || value === "black") app.setLook(value);
-    else app.set({ dialog: { kind: value as "mic" | "recordings" | "storage" | "about" | "shortcuts" } });
-  };
-  const item = (value: string, label: string, Icon: typeof Home) => (
-    <MenuItem className="menu-item" value={value}>
-      <Icon aria-hidden="true" />
-      <span>{label}</span>
-    </MenuItem>
+  const [asked, setAsked] = useState(false);
+  const plain = (
+    <button type="button" className="icon-btn" aria-label={t.menu} title={t.menu} aria-haspopup="menu" aria-expanded={false} onClick={() => setAsked(true)}>
+      <MenuIcon aria-hidden="true" />
+    </button>
   );
+  if (!asked && !app.library.songs.size) return plain;
   return (
-    <Menu onAction={act}>
-      <MenuTrigger className="icon-btn" aria-label={t.menu} title={t.menu}>
-        <MenuIcon aria-hidden="true" />
-      </MenuTrigger>
-      <MenuContent className="menu" align="end">
-        {item("add", t.addSongs, Plus)}
-        {canPickFolder && item("folder", t.addFolder, FolderPlus)}
-        <MenuSeparator className="menu-line" />
-        {item("black", `${t.look}: ${t.black}`, app.ui.look === "black" ? Check : Circle)}
-        {item("stone", `${t.look}: ${t.stone}`, app.ui.look === "stone" ? Check : Circle)}
-        <MenuSeparator className="menu-line" />
-        {item("mic", t.microphone, Mic)}
-        {item("recordings", t.recordings, MicVocal)}
-        <MenuSeparator className="menu-line" />
-        {item("storage", t.storage, HardDrive)}
-        {item("shortcuts", t.shortcuts, Keyboard)}
-        {item("about", t.about, Info)}
-      </MenuContent>
-    </Menu>
+    <Suspense fallback={plain}>
+      <MainMenuSdk open={asked} />
+    </Suspense>
   );
 }
 
@@ -110,7 +106,7 @@ function Page() {
   const { page, a, b } = app.ui.route;
   if (page === "search") return <SearchPage />;
   if (page === "playing") return <NowPlaying />;
-  if (page === "sing") return <Suspense><SingPage /></Suspense>;
+  if (page === "sing") return <SingPage />;
   if (page === "liked") return <Liked />;
   if (page === "history") return <History />;
   if (page === "albums" || page === "artists" || page === "genres") return <Grid key={page} kind={page} />;
@@ -224,6 +220,10 @@ export function Shell() {
   const panelUsed = useRef(false);
   panelUsed.current ||= app.ui.panel;
   useKeys();
+  const hasSongs = app.library.songs.size > 0;
+  useEffect(() => {
+    if (hasSongs) for (const load of Object.values(pages)) void load();
+  }, [hasSongs]);
   useMediaSession();
   const full = app.ui.full;
   const idle = useIdle(full);
@@ -263,7 +263,9 @@ export function Shell() {
             <main id="main" ref={setMain} tabIndex={-1} className={page === "playing" || page === "sing" ? page : ""}>
               <Scroller.Provider value={main}>
                 <div>
-                  <Page />
+                  <Suspense>
+                    <Page />
+                  </Suspense>
                 </div>
               </Scroller.Provider>
             </main>
@@ -284,25 +286,16 @@ export function Shell() {
         </>
       )}
       <AddInputs />
-      <SongMenu />
+      {app.library.songs.size > 0 && (
+        <Suspense>
+          <SongMenu />
+        </Suspense>
+      )}
       {app.ui.dialog && (
         <Suspense>
           <Dialogs />
         </Suspense>
       )}
-      <ToastRegion className="toasts">
-        {() => (
-          <Toast className="toast">
-            <div>
-              <ToastTitle />
-              <ToastDescription />
-            </div>
-            <ToastClose className="icon-btn" aria-label={t.close}>
-              <X aria-hidden="true" />
-            </ToastClose>
-          </Toast>
-        )}
-      </ToastRegion>
     </div>
   );
 }

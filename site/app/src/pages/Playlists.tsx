@@ -4,7 +4,7 @@ import { href, useApp } from "../app";
 import { say, words } from "../core";
 import { t } from "../strings";
 import { AdSlot, Empty } from "../ui/common";
-import { newPlaylist } from "../ui/menu";
+import { newPlaylist } from "../ui/actions";
 import { ROW, SongRow, Virtual } from "../ui/SongList";
 
 export function Playlist({ id }: { id: number }) {

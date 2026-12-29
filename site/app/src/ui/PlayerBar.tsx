@@ -5,7 +5,7 @@ import { Heart, Home, Library, ListMusic, Mic, Music2, Pause, Play, Repeat, Repe
 import { href, useApp } from "../app";
 import { clock, t } from "../strings";
 import { Art, IconButton, Range, useClock, useMedia } from "./common";
-import { toggleLike } from "./menu";
+import { toggleLike } from "./actions";
 import { openSing } from "./openSing";
 
 export function Transport() {

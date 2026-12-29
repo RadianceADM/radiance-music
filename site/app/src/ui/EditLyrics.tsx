@@ -1,7 +1,7 @@
 // Edit Lyrics, the desktop's editor: each line's start, its words and who sings it; Paste Lyrics, Add
 // Line, a new singer, Tap Timing with Enter. Saved in this browser as yours (core's Lyricsfile rules).
 import { useEffect, useRef, useState } from "react";
-import { toast } from "@ui-sdk/react/toast";
+import { toast } from "./notify";
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "@ui-sdk/react/dialog";
 import { Check, ClipboardPaste, Plus, Timer, Trash2, UserPlus, X } from "lucide-react";
 import { useApp } from "../app";

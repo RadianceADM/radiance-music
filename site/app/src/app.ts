@@ -1,6 +1,6 @@
 // The app's one object: the library, the player and what the screens share (route, dialogs, panels).
 import { useSyncExternalStore } from "react";
-import { toast } from "@ui-sdk/react/toast";
+import { toast } from "./ui/notify";
 import { WebEngine, type Engine } from "./audio";
 import { Db } from "./db";
 import { AUDIO } from "./tags";
@@ -96,7 +96,7 @@ export class App {
     };
     let app: App;
     const player = new Player(library, db, engine, splitter, splits, {
-      toast: (text) => void toast(text),
+      toast,
       confirmModels: () => app.confirm(t.modelsTitle, navigator.onLine ? t.modelsBody : `${t.modelsBody} ${t.offlineNote}`, t.modelsGo),
     });
     app = new App(library, player, db);

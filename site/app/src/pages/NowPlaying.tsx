@@ -2,21 +2,16 @@
 // drifting. On a narrow screen: the controls and the Mixer here too. No ads, ever.
 import { Maximize2, Minimize2, Music2 } from "lucide-react";
 import { useApp } from "../app";
+import { fullScreen } from "./fullScreen";
 import { say } from "../core";
 import { t } from "../strings";
 import { Empty, IconButton, useCover, useMedia } from "../ui/common";
 import { Lyrics } from "../ui/Lyrics";
 import { Mixer, SplitProgress } from "../ui/Mixer";
 import { LyricsAndQueue, Seek, Transport } from "../ui/PlayerBar";
-import { toggleLike } from "../ui/menu";
+import { toggleLike } from "../ui/actions";
 import { Heart } from "lucide-react";
 import { AddButtons } from "../ui/Add";
-
-/** Full screen, as the desktop's: Now Playing alone; the player bar comes with the pointer. */
-export function fullScreen() {
-  if (document.fullscreenElement) void document.exitFullscreen();
-  else void document.documentElement.requestFullscreen?.().catch(() => {});
-}
 
 export function NowPlaying() {
   const app = useApp();

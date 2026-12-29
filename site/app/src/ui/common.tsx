@@ -1,39 +1,60 @@
-import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
-import { Slider, SliderControl, SliderIndicator, SliderThumb, SliderTrack } from "@ui-sdk/react/slider";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
+import { lazy, Suspense, useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { Music2 } from "lucide-react";
 import { useApp } from "../app";
 
+const loadRich = () => import("./rich");
+const TipButton = lazy(() => loadRich().then((m) => ({ default: m.TipButton })));
+const SdkRange = lazy(() => loadRich().then((m) => ({ default: m.SdkRange })));
+
 /** An icon-only control: named for screen readers, with its name as a tooltip. */
 export function IconButton({ label, children, className = "", ...rest }: ComponentProps<"button"> & { label: string; children: ReactNode }) {
+  const props = { ...rest, className: `icon-btn ${className}` };
+  const plain = (
+    <button type="button" aria-label={label} title={label} {...props}>
+      {children}
+    </button>
+  );
+  // (an empty library's first visit fetches nothing it doesn't need)
+  if (!useApp().library.songs.size) return plain;
   return (
-    <Tooltip>
-      <TooltipTrigger render={<button type="button" aria-label={label} className={`icon-btn ${className}`} {...rest} />}>{children}</TooltipTrigger>
-      <TooltipContent className="tip">{label}</TooltipContent>
-    </Tooltip>
+    <Suspense fallback={plain}>
+      <TipButton label={label} {...props}>
+        {children}
+      </TipButton>
+    </Suspense>
   );
 }
 
-export function Range(props: { label: string; value: number; max: number; min?: number; step: number; onChange: (v: number) => void; onCommit?: (v: number) => void; format?: (v: number) => string; className?: string; disabled?: boolean }) {
+export interface RangeProps {
+  label: string;
+  value: number;
+  max: number;
+  min?: number;
+  step: number;
+  onChange: (v: number) => void;
+  onCommit?: (v: number) => void;
+  format?: (v: number) => string;
+  className?: string;
+  disabled?: boolean;
+}
+
+export function Range(props: RangeProps) {
+  const min = props.min ?? 0;
+  const at = `${(100 * (props.value - min)) / (props.max - min)}%`;
+  const plain = (
+    <div className={`range ${props.className ?? ""}`} aria-disabled="true">
+      <div className="range-control">
+        <div className="range-track">
+          <div className="range-fill" style={{ width: at }} />
+        </div>
+      </div>
+    </div>
+  );
+  if (!useApp().library.songs.size) return plain;
   return (
-    <Slider
-      className={`range ${props.className ?? ""}`}
-      value={props.value}
-      min={props.min ?? 0}
-      max={props.max}
-      step={props.step}
-      disabled={props.disabled}
-      format={props.format}
-      onValueChange={(v) => props.onChange(v as number)}
-      onValueCommit={(v) => props.onCommit?.(v as number)}
-    >
-      <SliderControl className="range-control">
-        <SliderTrack className="range-track">
-          <SliderIndicator className="range-fill" />
-          <SliderThumb className="range-thumb" aria-label={props.label} />
-        </SliderTrack>
-      </SliderControl>
-    </Slider>
+    <Suspense fallback={plain}>
+      <SdkRange {...props} />
+    </Suspense>
   );
 }
 

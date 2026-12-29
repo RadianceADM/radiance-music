@@ -1,5 +1,5 @@
 // Rows of songs, drawn only where they're on screen (smooth at thousands), in the page's one scroller.
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { MenuContextTrigger } from "@ui-sdk/react/menu";
 import { Ellipsis, GripVertical, Heart, Play, Scissors, X } from "lucide-react";
@@ -7,9 +7,11 @@ import { useApp } from "../app";
 import { say } from "../core";
 import { clock, t } from "../strings";
 import { Art } from "./common";
-import { songMenu, toggleLike } from "./menu";
+import { toggleLike } from "./actions";
+import { songMenu } from "./menu";
+import { Scroller } from "./scroller";
 
-export const Scroller = createContext<HTMLElement | null>(null);
+export { Scroller };
 
 /** Where a list starts inside its scroller, kept right as things above it change. */
 function useStart(scroller: HTMLElement | null) {

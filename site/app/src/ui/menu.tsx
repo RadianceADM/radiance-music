@@ -6,6 +6,8 @@ import { ChevronRight, Disc3, Heart, HeartOff, Info, ListEnd, ListMinus, ListPlu
 import { useApp, type App, type SongPlace } from "../app";
 import { say, words } from "../core";
 import { t } from "../strings";
+import { newPlaylist, removeSong, toggleLike } from "./actions";
+import { toast } from "./notify";
 
 export const songMenu = createMenuController<SongPlace>();
 
@@ -13,23 +15,6 @@ const ICONS: Record<string, typeof Play> = {
   play: Play, playNext: ListStart, enqueue: ListEnd, unqueue: ListMinus, removeFromPlaylist: ListMinus, addToPlaylist: ListPlus, newPlaylist: ListPlus,
   like: Heart, unlike: HeartOff, split: Scissors, goArtist: User, goAlbum: Disc3, lyrics: Text, editLyrics: PenLine,
 };
-
-export function newPlaylist(app: App, song?: string) {
-  app.askName(t.newPlaylist, t.create, say("nextPlaylist", "", app.library.playlists.length), (name) => {
-    void app.library.newPlaylist(name, song ? [song] : []).then((id) => app.go("playlist", id));
-  });
-}
-
-export async function removeSong(app: App, id: string) {
-  const title = app.library.get(id)?.title ?? "";
-  if (await app.confirm(say("removeTitle", title), t.removeSongBody, t.remove)) await app.player.forget(id);
-}
-
-export function toggleLike(app: App, id: string) {
-  const s = app.library.get(id);
-  if (!s) return;
-  void app.library.setLiked(id, !s.liked);
-}
 
 function run(app: App, song: SongPlace, value: string) {
   const [action, arg = ""] = value.split("\u0000");
@@ -42,7 +27,7 @@ function run(app: App, song: SongPlace, value: string) {
   else if (action === "removeFromPlaylist") void app.library.removeFromPlaylist(Number(arg), id);
   else if (action === "addToPlaylist") {
     const name = app.library.playlists.find((p) => p.id === Number(arg))?.name ?? "";
-    void app.library.addToPlaylist(Number(arg), id).then(async (added) => (await import("@ui-sdk/react/toast")).toast(say(added ? "addedTo" : "alreadyIn", name)));
+    void app.library.addToPlaylist(Number(arg), id).then((added) => toast(say(added ? "addedTo" : "alreadyIn", name)));
   } else if (action === "newPlaylist") newPlaylist(app, id);
   else if (action === "like" || action === "unlike") toggleLike(app, id);
   else if (action === "split") void player.requestSplit(id, true, true);
