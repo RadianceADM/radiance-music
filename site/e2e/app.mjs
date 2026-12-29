@@ -59,9 +59,9 @@ try {
   const files = ["Amber Morning.mp3", "Amber Morning.lrc", "Blue Hour.mp3", "Cedar Road.flac", "Dawn Signal.m4a", "broken.mp3"].map(song);
   await page.setInputFiles("#add-files", files);
   await page.getByText("4 songs added").first().waitFor();
-  check(await page.getByText("1 file couldn't be read by this browser").isVisible(), "4 songs added, the broken one is said");
+  check(await page.getByText("1 file couldn't be read by this browser").first().isVisible(), "4 songs added, the broken one is said");
   await page.setInputFiles("#add-files", [song("Blue Hour.mp3")]);
-  await page.getByText("1 was already here").waitFor();
+  await page.getByText("1 was already here").first().waitFor();
   check(true, "the same file again is one song");
 
   await nav("Search");
