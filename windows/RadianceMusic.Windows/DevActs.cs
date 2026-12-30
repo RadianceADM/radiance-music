@@ -103,6 +103,7 @@ internal static class DevActs
             "update" => window.Content?.XamlRoot is { } ux && Do(() => _ = Dialogs.UpdateDialog.Show(App.Hub, ux)),
             "report" => window.Content?.XamlRoot is { } rx && Do(() => _ = Dialogs.ReportDialog.Show(App.Hub, rx)),
             "rating" => window.Content?.XamlRoot is { } fx && Do(() => _ = Dialogs.RatingDialog.Show(App.Hub, fx, false)),
+            "account-sign-in" => Do(() => App.Hub.Engine.AccountSignIn()),
             "storage-move" => window.Page is Pages.SettingsPage mp && Do(() => _ = mp.ConfirmMove(App.Hub.Engine.Storage().Folder, arg)),
             "suggest" => window.Page is Pages.SearchPage spg && Do(() => spg.Typed(arg)),
             _ => false,
