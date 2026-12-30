@@ -21,9 +21,12 @@ AddType application/octet-stream .onnx
     <FilesMatch ".">
         Header set Cache-Control "no-cache"
     </FilesMatch>
-    # (the documents only: the workers keep the rules of the page that starts them; each page's own
-    # <meta> policy is stricter still)
-    <FilesMatch "\.html$">
+    # The documents, and the scripts: a worker loaded from an address takes its policy from its own
+    # response, not from the page that starts it (CSP Level 3, "Initialize a global object's CSP
+    # list"), so without this the split, Sing and service workers would have none. A worklet keeps its
+    # page's. Each page's own <meta> policy is added on top. In a <FilesMatch>, so it replaces what the
+    # site around this folder sends on everything.
+    <FilesMatch "\.(html|js|mjs)$">
         Header set Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob:; worker-src 'self' blob:; frame-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
     </FilesMatch>
     <FilesMatch "\.mp3$">

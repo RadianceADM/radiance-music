@@ -1,6 +1,7 @@
 // The pages in headless Chromium: axe at 1440 and 390, no request leaves the site, nothing is wider
 // than the screen, they read without JavaScript. SHOTS=dir also screenshots them at 1440, 768 and 390.
 //   CHROME=/path/to/chrome-headless-shell node site/pages/test/browser.mjs     (after site/pages/build.mjs or build.sh)
+// HOST=<address>/ runs it against a live copy instead.
 import fs from "node:fs";
 import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
@@ -11,8 +12,9 @@ import { LANGS, PAGES } from "../build.mjs";
 const PREFIX = "/music/";
 const { SHOTS } = process.env;
 const dir = process.env.DIST || path.join(root, "dist");
-const server = await serve({ dir, prefix: PREFIX, headers: () => ({}) });
-const url = `http://127.0.0.1:${server.address().port}${PREFIX}`;
+// HOST: an already running host of site/dist (its own headers: host/htaccess on Apache)
+const server = process.env.HOST ? null : await serve({ dir, prefix: PREFIX, headers: () => ({}) });
+const url = server ? `http://127.0.0.1:${server.address().port}${PREFIX}` : process.env.HOST;
 const browser = await chromium.launch({ executablePath: process.env.CHROME });
 const failures = [];
 if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
@@ -58,7 +60,13 @@ const plain = await (await browser.newContext({ javaScriptEnabled: false })).new
 await plain.goto(`${url}guides/remove-vocals/`);
 if (!(await plain.getByRole("heading", { level: 1 }).isVisible()) || (await plain.getByRole("link").count()) < 10) failures.push("without JavaScript the page is not there");
 
+// a language's own folder leads to its guides
+for (const lang of LANGS.filter((l) => l.dir)) {
+  await plain.goto(url + lang.dir);
+  await plain.waitForURL(`${url}${lang.dir}guides/`, { timeout: 10_000 }).catch(() => failures.push(`${lang.dir} doesn't lead to its guides: ${plain.url()}`));
+}
+
 await browser.close();
-server.close();
+server?.close();
 console.log(failures.length ? failures.join("\n") : `ok: ${checked} page views, axe clean at 1440 and 390, no outside request`);
 process.exit(failures.length ? 1 : 0);

@@ -278,6 +278,7 @@ export default function SingPage() {
   useEffect(() => () => void setTimeout(() => location.hash.startsWith("#/sing") || sing.close()), [sing]);
   const id = sing.song ?? app.player.current;
   const s = id ? app.library.get(id) : undefined;
+  const heading = s ? `${s.title} · ${s.credit || t.unknownArtist}` : w.sing;
   const done = () => {
     sing.close();
     app.go("playing");
@@ -286,7 +287,7 @@ export default function SingPage() {
     <div className="sing">
       <div className="sing-top">
         <button type="button" className="btn small" title={w.doneTip} onClick={done}><ChevronLeft aria-hidden="true" />{w.done}</button>
-        <h1 className="sing-title">{s ? `${s.title} · ${s.credit || t.unknownArtist}` : w.sing}</h1>
+        <h1 className="sing-title" title={heading}>{heading}</h1>
         <button type="button" className="btn small" title={w.micTip} onClick={() => app.set({ dialog: { kind: "mic" } })}><Settings2 aria-hidden="true" />{w.microphone}</button>
       </div>
       <Banner />

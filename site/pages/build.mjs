@@ -190,6 +190,25 @@ ${guide ? `<p><a class="btn primary" href="${root}">${icon.play}<span>${w.try}</
     }
   }
 
+  // a language's own folder has no page of its own: it leads to its guides (no server rule, no script)
+  for (const lang of LANGS.filter((l) => l.dir)) {
+    fs.writeFileSync(path.join(out, lang.dir, "index.html"), `<!DOCTYPE html>
+<html lang="${lang.html}">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="refresh" content="0; url=guides/">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark">
+<title>${WORDS[lang.key].guides} | Radiance Music</title>
+</head>
+<body>
+<p><a href="guides/">${WORDS[lang.key].guides}</a></p>
+</body>
+</html>
+`);
+  }
+
   // (nothing is disallowed: a crawler has to read a page to see its noindex)
   fs.writeFileSync(path.join(out, "robots.txt"), `User-agent: *\nAllow: /\n${url ? `Sitemap: ${url}sitemap.xml\n` : ""}`);
   const map = path.join(out, "sitemap.xml");

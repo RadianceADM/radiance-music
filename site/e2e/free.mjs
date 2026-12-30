@@ -37,7 +37,8 @@ check(!/free\/[a-z0-9-]+\.mp3/.test(sw), "the service worker doesn't fetch them 
 
 const PREFIX = "/music/";
 let broken = "";
-const server = await serve({
+// HOST: an already running host of site/dist (its own headers); the failing song is then faked here
+const server = process.env.HOST ? null : await serve({
   dir: path.join(root, "dist"),
   prefix: PREFIX,
   headers: (p) => (p.startsWith(PREFIX + "engine/") ? { "Document-Isolation-Policy": "isolate-and-credentialless" } : {}),
@@ -48,7 +49,8 @@ const server = await serve({
     return true;
   },
 });
-const url = base(server) + PREFIX;
+const url = server ? base(server) + PREFIX : process.env.HOST;
+const origin = new URL(url).origin;
 const mic = path.join(SONGS, "mic.wav");
 const browser = await chromium.launch({ executablePath: process.env.CHROME, args: [...args, "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", ...(fs.existsSync(mic) ? [`--use-file-for-fake-audio-capture=${mic}`] : [])] });
 const errors = [];
@@ -66,6 +68,7 @@ async function visit(width = 1440, height = 900, extra = {}) {
     };
     Object.defineProperty(AudioContext.prototype, "outputLatency", { configurable: true, get: () => 0.08 });
   });
+  if (!server) await context.route(url + "free/*", (route) => (broken && route.request().url() === url + "free/" + broken ? route.fulfill({ status: 500 }) : route.continue()));
   const page = await context.newPage();
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => m.type() === "error" && !/Failed to load resource/.test(m.text()) && errors.push(m.text()));
@@ -233,7 +236,7 @@ try {
   await main.locator(".free-list li").first().locator(".row-main").click();
   check(await page.locator(".mini .licence").isVisible(), "and in the mini player");
 
-  const foreign = asked.filter((u) => !u.startsWith(base(server) + "/") && !/^(blob|data):/.test(u));
+  const foreign = asked.filter((u) => !u.startsWith(origin + "/") && !/^(blob|data):/.test(u));
   check(foreign.length === 0, `every one of ${asked.length} requests stayed on our own address ${foreign.slice(0, 3).join(" ")}`);
   check(errors.length === 0, `no errors in the console ${errors.slice(0, 5).join(" | ")}`);
   console.log(`${checks} checks passed`);
@@ -244,5 +247,5 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
-  server.close();
+  server?.close();
 }

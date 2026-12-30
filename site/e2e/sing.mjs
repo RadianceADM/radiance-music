@@ -28,8 +28,10 @@ execFileSync("ffmpeg", ["-loglevel", "error", "-y", ...MIC.flatMap((f) => ["-f",
 fs.copyFileSync(song("Amber Morning.lrc"), song("Cedar Road.lrc"));
 
 const PREFIX = "/music/";
-const server = await serve({ dir: path.join(root, "dist"), prefix: PREFIX, headers: (p) => (p.startsWith(PREFIX + "engine/") ? { "Document-Isolation-Policy": "isolate-and-credentialless" } : {}) });
-const url = base(server) + PREFIX;
+// HOST: an already running host of site/dist (its own headers: host/htaccess on Apache)
+const server = process.env.HOST ? null : await serve({ dir: path.join(root, "dist"), prefix: PREFIX, headers: (p) => (p.startsWith(PREFIX + "engine/") ? { "Document-Isolation-Policy": "isolate-and-credentialless" } : {}) });
+const url = server ? base(server) + PREFIX : process.env.HOST;
+const origin = new URL(url).origin;
 const browser = await chromium.launch({ executablePath: process.env.CHROME, args: [...args, "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${mic}`] });
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce", acceptDownloads: true });
 const asked = [];
@@ -155,7 +157,7 @@ try {
   await main.getByText("The microphone is blocked.").waitFor({ timeout: 600_000 });
   check(await released(), "permission denied: said, nothing held");
   await axe("Sing, permission denied");
-  await context.grantPermissions(["microphone"], { origin: base(server) });
+  await context.grantPermissions(["microphone"], { origin });
   await page.evaluate(() => (window.__deny = false));
   await main.getByRole("button", { name: "Try Again" }).click();
   await page.waitForFunction(() => document.documentElement.dataset.mic === "on");
@@ -174,6 +176,13 @@ try {
   await main.getByText("Transpose +1").waitFor();
   await main.getByRole("button", { name: "Transpose down a semitone" }).click();
   await axe("Sing");
+  for (const width of [390, 360]) {
+    await page.setViewportSize({ width, height: 780 });
+    const top = await page.locator(".sing-top").evaluate((el) => [...el.children].map((c) => c.getBoundingClientRect().toJSON()));
+    const middles = top.map((r) => r.y + r.height / 2);
+    check(Math.max(...middles) - Math.min(...middles) < 2 && top[1].height < 30 && top.every((r) => r.x >= 0 && r.right <= width), `at ${width}: Done Singing, the title and Microphone… are one row`);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
   await main.getByRole("button", { name: "Record", exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.recording === "on");
   await page.waitForTimeout(6000);
@@ -283,7 +292,7 @@ try {
   check(true, "not a secure page: said");
   await bare.close();
 
-  const foreign = asked.filter((u) => !u.startsWith(base(server) + "/") && !/^(blob|data):/.test(u));
+  const foreign = asked.filter((u) => !u.startsWith(origin + "/") && !/^(blob|data):/.test(u));
   check(foreign.length === 0, `every one of ${asked.length} requests stayed on our own address ${foreign.slice(0, 3).join(" ")}`);
   check(errors.length === 0, `no errors in the console ${errors.slice(0, 5).join(" | ")}`);
   console.log(`${checks} checks passed`);
@@ -294,5 +303,5 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
-  server.close();
+  server?.close();
 }

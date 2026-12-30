@@ -38,7 +38,7 @@ A preview or live host needs all of this. The files that ask for it are `host/*h
    | Where | Header |
    |---|---|
    | everything | `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy: microphone=(self)`, `Cache-Control: no-cache` |
-   | `*.html` | `Content-Security-Policy` as in `host/htaccess` |
+   | `*.html`, `*.js`, `*.mjs` | `Content-Security-Policy` as in `host/htaccess` (a worker takes its own response's, not its page's) |
    | `assets/`, `pages-assets/` | `Cache-Control: public, max-age=31536000, immutable` |
    | `*.mp3` | `Cache-Control: public, max-age=86400` |
    | `engine/` | `Document-Isolation-Policy: isolate-and-credentialless`, `X-Robots-Tag: noindex` |
@@ -51,7 +51,18 @@ A preview or live host needs all of this. The files that ask for it are `host/*h
 9. A CDN or host must not inject scripts or change the files (the CSP allows this site's own only).
 
 `node site/serve.mjs` sends none of these by itself; the tests pass their own. To test a real host's
-headers, serve `dist/` under `/music/` and run `HOST=<its address>/music/ node site/e2e/app.mjs`.
+headers, see [Against a real host](#against-a-real-host).
+
+## Updates and offline
+
+The service worker (`sw.template.js`, made by `sw.mjs`) is registered once the app is up. At install it
+takes hashed names (`assets/`, `pages-assets/`) from the browser's cache and asks the host about every
+other file (a 304 when unchanged). `sw.mjs` stamps each page with the build's version
+(`<meta name="radiance-build">`); a worker that receives a page with another version stops answering
+fixed names from its own copy, so the first visit after a deploy gets the new build whole.
+
+Limits: a tab left open across an update gets the new fixed-name files (`engine/`) with its old code
+until it's reloaded. A worker older than this rule serves its old fixed-name files to the new page once.
 
 ## Ads and the library (design note; no ad code exists)
 
@@ -147,7 +158,20 @@ All on ribs02, after build.sh:
     node site/e2e/run.mjs                            # the splitter against the desktop's parts
 
 The pages' own: `node --test site/pages/test/pages.test.mjs` and `node site/pages/test/browser.mjs`
-(`bun install` in `site/pages` first).
+(`bun install` in `site/pages` first). The update from one build to the next: `node site/e2e/update.mjs`
+(`OLD=<a finished build>` starts from that one).
+
+### Against a real host
+
+`app.mjs`, `sing.mjs`, `free.mjs` and `pages/test/browser.mjs` take `HOST=<address>/`, a running host of
+this build of `site/dist` with its own headers; they then start no server of their own (`free.mjs` fakes
+its failing song in the browser). Two more need one, an Apache with the `.htaccess` files (on ribs02:
+the `httpd:2.4` image with `podman`, `AllowOverride All`, the build in a folder under a parent
+`.htaccess` like the live site's):
+
+    HOST=<address>/ node site/e2e/csp.mjs                     # workers can't reach another origin
+    HOST=<address>/ DIR=<the folder it serves> node site/e2e/update.mjs    # (it replaces DIR's files)
+    HOST=<address>/ LOG=<access log, "%O %>s %U"> node site/e2e/bytes.mjs  # what a first visit costs
 
 `e2e/shots.mjs` screenshots every screen at four widths; `e2e/measure.mjs` measures split time and
 memory. What each needs is at its top. The Rust: `cargo test -p radiance-core -p radiance-web -p radiance-engine`.

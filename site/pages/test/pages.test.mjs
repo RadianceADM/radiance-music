@@ -64,6 +64,16 @@ test("every internal link, anchor and picture resolves, at any base path", () =>
   for (const [, f] of css.matchAll(/url\("([^"]+)"\)/g)) assert.ok(fs.existsSync(path.join(assets, f)), f);
 });
 
+test("a language's folder leads to its guides", () => {
+  for (const l of LANGS.filter((l) => l.dir)) {
+    const html = read(plain, l.dir);
+    assert.match(html, /<meta http-equiv="refresh" content="0; url=guides\/">/, l.name);
+    assert.match(html, /<a href="guides\/">/, l.name);
+    assert.match(html, /<meta name="robots" content="noindex">/, l.name);
+    assert.ok(fs.existsSync(path.join(plain, l.dir, "guides/index.html")), l.name);
+  }
+});
+
 test("nothing is loaded from elsewhere, and there is no script", () => {
   for (const out of [plain, addressed, adsOn]) {
     for (const { where } of every) {

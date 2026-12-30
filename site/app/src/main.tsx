@@ -24,6 +24,16 @@ const Waiting = ({ text }: { text: string }) => (
   </div>
 );
 
+// The offline copy is made once the app is up, so it doesn't compete with what a slow phone is still
+// fetching to open it (and takes what that fetched from the browser's cache).
+function keepForOffline() {
+  if (!("serviceWorker" in navigator) || !import.meta.env.PROD) return;
+  const register = () => void navigator.serviceWorker.register(new URL("sw.js", base)).catch(() => {});
+  const whenIdle = () => ("requestIdleCallback" in window ? requestIdleCallback(register, { timeout: 5000 }) : setTimeout(register, 1000));
+  if (document.readyState === "complete") whenIdle();
+  else addEventListener("load", whenIdle, { once: true });
+}
+
 const slow = setTimeout(() => root.render(<Waiting text={t.slow} />), 4000);
 root.render(<Waiting text={t.loading} />);
 
@@ -38,6 +48,7 @@ loadCore(new URL("engine/pkg/radiance_web_bg.wasm", base))
       </StrictMode>,
     );
     document.body.dataset.ready = "1";
+    keepForOffline();
   })
   .catch((e) => {
     console.error(e);
@@ -51,6 +62,5 @@ loadCore(new URL("engine/pkg/radiance_web_bg.wasm", base))
         </button>
       </div>,
     );
+    keepForOffline();
   });
-
-if ("serviceWorker" in navigator && import.meta.env.PROD) void navigator.serviceWorker.register(new URL("sw.js", base)).catch(() => {});

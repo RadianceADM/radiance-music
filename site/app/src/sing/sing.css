@@ -35,6 +35,12 @@
   .sing-lane { height: 96px; }
   .sing-lines { min-height: 90px; }
 }
+/* a narrow phone: the top stays one row, a long title cut short between its two buttons */
+@media (max-width: 599px) {
+  .sing-top { flex-wrap: nowrap; }
+  .sing-top .btn { flex: none; white-space: nowrap; }
+  .sing-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+}
 @media (min-width: 1400px) { .sing-lane { height: 240px; } }
 /* a phone: the control under its words */
 @media (max-width: 599px) {
