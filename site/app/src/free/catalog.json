@@ -1,4 +1,5 @@
 {
+ "covers": "Our own plain covers, one per album, made by site/covers.mjs at build. The artist's album art is not used: his site's pages refused an automated read on 2026-12-30 and nothing seen says the art is CC BY.",
  "songs": [
   {
    "file": "learn-to-fly.mp3",

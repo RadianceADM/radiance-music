@@ -1,8 +1,9 @@
 // Home's shelf of free songs: light (no menus, no lists), so the first visit stays small.
-import { AudioLines, Gift, Play } from "lucide-react";
+import { Gift, Play } from "lucide-react";
 import { href, useApp } from "../app";
 import { t } from "../strings";
 import { Licence } from "../ui/Licence";
+import { coverPath } from "./cover";
 import { FREE, FREE_IDS } from "./songs";
 
 const SHOWN = 8;
@@ -24,7 +25,7 @@ export function Shelf() {
           <div className="card" key={f.sha256}>
             <button type="button" onClick={() => void app.player.playList(FREE_IDS, i)}>
               <span className={`card-art free-art free-art${i % 4}`}>
-                <AudioLines aria-hidden="true" />
+                <img src={coverPath(f.album)} alt="" width="512" height="512" loading="lazy" decoding="async" />
                 <Play className="card-play" aria-hidden="true" />
               </span>
               <span className="card-title">{f.title}</span>

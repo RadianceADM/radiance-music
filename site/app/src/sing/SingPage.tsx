@@ -5,11 +5,12 @@ import "./sing.css";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/react/popover";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
-import { AudioLines, Check, ChevronLeft, Disc, Headphones, KeyRound, Mic, Minus, Plus, RotateCw, Save, Scissors, Settings2, Speaker, Square, UserRound, Volume2, Waves, HeadphoneOff } from "lucide-react";
+import { AudioLines, BookOpen, Check, ChevronLeft, Disc, Headphones, KeyRound, Mic, Minus, Plus, RotateCw, Save, Scissors, Settings2, Speaker, Square, UserRound, Volume2, Waves, HeadphoneOff } from "lucide-react";
 import { useApp } from "../app";
 import { wasm } from "../core";
 import { t } from "../strings";
 import { Empty, IconButton, Range, useMedia } from "../ui/common";
+import { PageLink } from "../ui/pages";
 import { SplitProgress } from "../ui/Mixer";
 import { save } from "./save";
 import { useSing } from "./useSing";
@@ -298,6 +299,7 @@ export default function SingPage() {
               <button type="button" className="btn primary" onClick={() => void sing.open()}><Mic aria-hidden="true" />{w.start}</button>
             </>
           )}
+          <p><PageLink page="guides/sing-and-record" keep className="btn small"><BookOpen aria-hidden="true" />{t.singGuide}</PageLink></p>
         </Empty>
       )}
       {sing.stage === "asking" && (
@@ -307,6 +309,7 @@ export default function SingPage() {
             <button type="button" className="btn" onClick={() => void sing.listenOn(false)}><Speaker aria-hidden="true" />{w.speakers}</button>
             <button type="button" className="btn primary" onClick={() => void sing.listenOn(true)}><Headphones aria-hidden="true" />{w.headphones}</button>
           </div>
+          <p><PageLink page="guides/sing-and-record" keep className="btn small"><BookOpen aria-hidden="true" />{t.singGuide}</PageLink></p>
         </Empty>
       )}
       {sing.stage === "unsplit" && (

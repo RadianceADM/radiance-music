@@ -1,10 +1,7 @@
-import { lazy, Suspense, useEffect, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { Music2 } from "lucide-react";
 import { useApp } from "../app";
-
-const loadRich = () => import("./rich");
-const TipButton = lazy(() => loadRich().then((m) => ({ default: m.TipButton })));
-const SdkRange = lazy(() => loadRich().then((m) => ({ default: m.SdkRange })));
+import { useExtras } from "./extras";
 
 /** Something to control: a song in the library, or one playing. */
 function useHasSongs() {
@@ -21,13 +18,12 @@ export function IconButton({ label, children, className = "", ...rest }: Compone
     </button>
   );
   // (an empty library's first visit fetches nothing it doesn't need)
-  if (!useHasSongs()) return plain;
+  const extras = useExtras(useHasSongs());
+  if (!extras) return plain;
   return (
-    <Suspense fallback={plain}>
-      <TipButton label={label} {...props}>
-        {children}
-      </TipButton>
-    </Suspense>
+    <extras.rich.TipButton label={label} {...props}>
+      {children}
+    </extras.rich.TipButton>
   );
 }
 
@@ -56,12 +52,8 @@ export function Range(props: RangeProps) {
       </div>
     </div>
   );
-  if (!useHasSongs()) return plain;
-  return (
-    <Suspense fallback={plain}>
-      <SdkRange {...props} />
-    </Suspense>
-  );
+  const extras = useExtras(useHasSongs());
+  return extras ? <extras.rich.SdkRange {...props} /> : plain;
 }
 
 // object URLs of covers, the oldest let go once there are many

@@ -9,4 +9,5 @@ node_modules/
 /dist/
 # the free songs: fetched by free.mjs, never committed
 /app/public/free/
+/app/public/covers/
 /.free-kept/

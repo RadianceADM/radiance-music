@@ -1,0 +1,28 @@
+# The web version of Radiance Music: static files. What a host must support is listed in site/README.md.
+Options -Indexes
+DirectoryIndex index.html
+AddDefaultCharset utf-8
+AddType text/javascript .js .mjs
+AddType application/wasm .wasm
+AddType application/manifest+json .webmanifest
+AddType image/svg+xml .svg
+AddType image/webp .webp
+AddType font/woff2 .woff2
+AddType audio/mpeg .mp3
+AddType application/octet-stream .onnx
+
+<IfModule mod_headers.c>
+    Header set X-Content-Type-Options "nosniff"
+    Header set Referrer-Policy "no-referrer"
+    Header set Permissions-Policy "microphone=(self)"
+    # everything is asked for again (a 304 when unchanged); what has a hash in its name says otherwise
+    Header set Cache-Control "no-cache"
+    # (the documents only: the workers keep the rules of the page that starts them; each page's own
+    # <meta> policy is stricter still)
+    <FilesMatch "\.html$">
+        Header set Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob:; worker-src 'self' blob:; frame-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    </FilesMatch>
+    <FilesMatch "\.mp3$">
+        Header set Cache-Control "public, max-age=86400"
+    </FilesMatch>
+</IfModule>

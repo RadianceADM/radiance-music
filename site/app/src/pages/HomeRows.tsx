@@ -1,20 +1,19 @@
 // Home's rows of cards: fetched once there are songs.
 import { useRef, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, ListMusic, Play, RefreshCw } from "lucide-react";
-import { MenuContextTrigger } from "@ui-sdk/react/menu";
 import { href, useApp } from "../app";
 import { say, wasm, words } from "../core";
 import { t } from "../strings";
 import { AdSlot, Art } from "../ui/common";
-import { songMenu } from "../ui/menu";
+import { useExtras } from "../ui/extras";
 
 export function Card({ id, list, index }: { id: string; list: string[]; index: number }) {
   const app = useApp();
+  const extras = useExtras(true);
   const s = app.library.get(id);
   if (!s) return null;
   const play = () => void app.player.playList(list, index);
-  return (
-    <MenuContextTrigger controller={songMenu} payload={{ id, place: "row", index, play }} render={<div className="card" />}>
+  const button = (
       <button type="button" onClick={play}>
         <span className="card-art">
           <Art id={id} />
@@ -23,8 +22,9 @@ export function Card({ id, list, index }: { id: string; list: string[]; index: n
         <span className="card-title">{s.title}</span>
         <span className="card-sub">{s.credit || t.unknownArtist}</span>
       </button>
-    </MenuContextTrigger>
   );
+  if (!extras) return <div className="card">{button}</div>;
+  return <extras.menu.CardMenu payload={{ id, place: "row", index, play }}>{button}</extras.menu.CardMenu>;
 }
 
 export function GroupCard({ kind, name, ids }: { kind: string; name: string; ids: string[] }) {

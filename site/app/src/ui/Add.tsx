@@ -1,8 +1,9 @@
 // Adding songs: files, a whole folder (where the browser can), or dropped anywhere.
 import { useEffect } from "react";
-import { FolderPlus, Plus, Upload, X } from "lucide-react";
+import { BookOpen, FolderPlus, Plus, Upload, X } from "lucide-react";
 import { useApp } from "../app";
 import { t } from "../strings";
+import { PageLink } from "./pages";
 
 export const canPickFolder = "webkitdirectory" in HTMLInputElement.prototype && matchMedia("(pointer: fine)").matches;
 
@@ -15,6 +16,7 @@ export function AddButtons() {
     <>
       <button type="button" className="btn primary" onClick={pickFiles}><Plus aria-hidden="true" />{t.addSongs}</button>
       {canPickFolder && <button type="button" className="btn" onClick={pickFolder}><FolderPlus aria-hidden="true" />{t.addFolder}</button>}
+      <PageLink page="guides/files-and-folders" className="btn"><BookOpen aria-hidden="true" />{t.addGuide}</PageLink>
     </>
   );
 }

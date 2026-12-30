@@ -1,0 +1,5 @@
+# The splitter's frame, and only it, is isolated: its models run on several threads.
+<IfModule mod_headers.c>
+    Header set Document-Isolation-Policy "isolate-and-credentialless"
+    Header set X-Robots-Tag "noindex"
+</IfModule>

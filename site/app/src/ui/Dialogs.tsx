@@ -1,5 +1,6 @@
 import { lazy, useEffect, useState } from "react";
 import { Licence } from "./Licence";
+import { ABOUT_PAGES, PageLink } from "./pages";
 import { freeSong } from "../free/songs";
 import { AlertDialog, AlertDialogClose, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@ui-sdk/react/alert-dialog";
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "@ui-sdk/react/dialog";
@@ -135,6 +136,14 @@ export function Dialogs() {
       <Frame app={app} title={t.about}>
         <p>{t.aboutBody}</p>
         <p className="caption dim">{t.stays}</p>
+        <nav className="about-pages" aria-label={t.aboutPages}>
+          {ABOUT_PAGES.map(([page, label, Icon]) => (
+            <PageLink key={page} page={page} className="btn small">
+              <Icon aria-hidden="true" />
+              {label}
+            </PageLink>
+          ))}
+        </nav>
       </Frame>
     );
   }

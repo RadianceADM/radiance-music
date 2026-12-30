@@ -2,10 +2,12 @@
 import "./sing.css";
 import { useEffect, useState, type ReactNode } from "react";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
-import { Mic, Play } from "lucide-react";
+import { BookOpen, Mic, Play } from "lucide-react";
 import { useApp } from "../app";
 import { Range } from "../ui/common";
 import { Frame } from "../ui/Dialogs";
+import { PageLink } from "../ui/pages";
+import { t } from "../strings";
 import { useSing } from "./useSing";
 import { isInterface, w } from "./words";
 
@@ -40,6 +42,7 @@ export default function MicDialog() {
   const canChoose = "setSinkId" in AudioContext.prototype;
   return (
     <Frame app={app} title={w.microphoneTitle}>
+      <p><PageLink page="guides/microphone-setup" keep className="btn small"><BookOpen aria-hidden="true" />{t.micGuide}</PageLink></p>
       <h3>{w.yourMic}</h3>
       <p className="caption dim">{w.yourMicHint}</p>
       <Field id="mic-input" label={w.input} hint={inputs.length ? w.inputHint : w.namesLater}>

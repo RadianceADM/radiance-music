@@ -10,6 +10,7 @@ import { Home as HomePage } from "../pages/Home";
 import { fullScreen } from "../pages/fullScreen";
 import { AddInputs, pickFiles } from "./Add";
 import { IconButton, useMedia } from "./common";
+import { useExtras } from "./extras";
 import { newPlaylist } from "./actions";
 import { Mixer } from "./Mixer";
 import { MiniPlayer, PlayerBar, Tabs } from "./PlayerBar";
@@ -17,28 +18,16 @@ import { Scroller } from "./scroller";
 
 // fetched when first needed (the first visit stays small); the service worker has them offline
 const Dialogs = lazy(() => import("./Dialogs").then((m) => ({ default: m.Dialogs })));
-// the other pages and the song menu: with the first song, so they open at once
-const pages = {
-  collections: () => import("../pages/Collections"),
-  liked: () => import("../pages/Liked"),
-  playing: () => import("../pages/NowPlaying"),
-  playlists: () => import("../pages/Playlists"),
-  search: () => import("../pages/Search"),
-  menu: () => import("./menu"),
-  free: () => import("../free/FreePage"),
-  credits: () => import("../free/Credits"),
-};
-const Grid = lazy(() => pages.collections().then((m) => ({ default: m.Grid })));
-const Group = lazy(() => pages.collections().then((m) => ({ default: m.Group })));
-const History = lazy(() => pages.collections().then((m) => ({ default: m.History })));
-const Liked = lazy(() => pages.liked().then((m) => ({ default: m.Liked })));
-const NowPlaying = lazy(() => pages.playing().then((m) => ({ default: m.NowPlaying })));
-const Playlist = lazy(() => pages.playlists().then((m) => ({ default: m.Playlist })));
-const LibraryHub = lazy(() => pages.playlists().then((m) => ({ default: m.LibraryHub })));
-const SearchPage = lazy(() => pages.search().then((m) => ({ default: m.Search })));
-const SongMenu = lazy(() => pages.menu().then((m) => ({ default: m.SongMenu })));
-const FreePage = lazy(() => pages.free().then((m) => ({ default: m.FreePage })));
-const Credits = lazy(() => pages.credits().then((m) => ({ default: m.Credits })));
+const Grid = lazy(() => import("../pages/Collections").then((m) => ({ default: m.Grid })));
+const Group = lazy(() => import("../pages/Collections").then((m) => ({ default: m.Group })));
+const History = lazy(() => import("../pages/Collections").then((m) => ({ default: m.History })));
+const Liked = lazy(() => import("../pages/Liked").then((m) => ({ default: m.Liked })));
+const NowPlaying = lazy(() => import("../pages/NowPlaying").then((m) => ({ default: m.NowPlaying })));
+const Playlist = lazy(() => import("../pages/Playlists").then((m) => ({ default: m.Playlist })));
+const LibraryHub = lazy(() => import("../pages/Playlists").then((m) => ({ default: m.LibraryHub })));
+const SearchPage = lazy(() => import("../pages/Search").then((m) => ({ default: m.Search })));
+const FreePage = lazy(() => import("../free/FreePage").then((m) => ({ default: m.FreePage })));
+const Credits = lazy(() => import("../free/Credits").then((m) => ({ default: m.Credits })));
 const SingPage = lazy(() => import("../sing/SingPage"));
 const SidePanel = lazy(() => import("./SidePanel").then((m) => ({ default: m.SidePanel })));
 
@@ -89,16 +78,15 @@ function Sidebar() {
 const loadMenu = () => import("./MainMenu");
 const MainMenuSdk = lazy(loadMenu);
 
-/** The main menu: its code with the first click (or once there are songs). */
+/** The main menu: its code with the first click, asked for as the pointer or the focus reaches it. */
 function MainMenu() {
-  const app = useApp();
   const [asked, setAsked] = useState(false);
   const plain = (
-    <button type="button" className="icon-btn" aria-label={t.menu} title={t.menu} aria-haspopup="menu" aria-expanded={false} onClick={() => setAsked(true)}>
+    <button type="button" className="icon-btn" aria-label={t.menu} title={t.menu} aria-haspopup="menu" aria-expanded={false} onClick={() => setAsked(true)} onPointerEnter={() => void loadMenu()} onFocus={() => void loadMenu()}>
       <MenuIcon aria-hidden="true" />
     </button>
   );
-  if (!asked && !app.library.count()) return plain;
+  if (!asked) return plain;
   return (
     <Suspense fallback={plain}>
       <MainMenuSdk open={asked} />
@@ -228,9 +216,7 @@ export function Shell() {
   panelUsed.current ||= app.ui.panel;
   useKeys();
   const hasSongs = app.library.count() > 0;
-  useEffect(() => {
-    if (hasSongs) for (const load of Object.values(pages)) void load();
-  }, [hasSongs]);
+  const extras = useExtras(hasSongs || page === "free");
   useMediaSession();
   const full = app.ui.full;
   const idle = useIdle(full);
@@ -293,11 +279,7 @@ export function Shell() {
         </>
       )}
       <AddInputs />
-      {(hasSongs || page === "free") && (
-        <Suspense>
-          <SongMenu />
-        </Suspense>
-      )}
+      {extras && <extras.menu.SongMenu />}
       {app.ui.dialog && (
         <Suspense>
           <Dialogs />

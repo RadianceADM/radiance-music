@@ -1,7 +1,7 @@
 // A song's menu (core's, as the desktop's): one for the whole app, opened by right-click, long
 // press, the Menu key or a row's More button.
-import { Fragment } from "react";
-import { createMenuController, Menu, MenuContent, MenuItem, MenuSeparator, MenuSub, MenuSubContent, MenuSubTrigger } from "@ui-sdk/react/menu";
+import { Fragment, type ReactNode } from "react";
+import { createMenuController, Menu, MenuContent, MenuContextTrigger, MenuItem, MenuSeparator, MenuSub, MenuSubContent, MenuSubTrigger } from "@ui-sdk/react/menu";
 import { ChevronRight, Disc3, Heart, HeartOff, Info, ListEnd, ListMinus, ListPlus, ListStart, MicVocal, PenLine, Play, Scissors, Text, Trash2, User } from "lucide-react";
 import { useApp, type App, type SongPlace } from "../app";
 import { say, words } from "../core";
@@ -86,6 +86,15 @@ function Items({ app, song }: { app: App; song: SongPlace }) {
         <span>{words.removeFromLibrary}</span>
       </MenuItem>
     </>
+  );
+}
+
+/** A card that opens its song's menu (right-click, long press, the Menu key). */
+export function CardMenu({ payload, children }: { payload: SongPlace; children: ReactNode }) {
+  return (
+    <MenuContextTrigger controller={songMenu} payload={payload} render={<div className="card" />}>
+      {children}
+    </MenuContextTrigger>
   );
 }
 

@@ -18,3 +18,10 @@ make "Dawn Signal" 550 purple "Sine Waves" "Field Notes" "Folk" 2 12 m4a
 printf '[00:01.00]First line of the test\n[00:05.00]Second line of the test\n[00:09.00]Third line of the test\n' > "Amber Morning.lrc"
 printf 'not audio' > broken.mp3
 rm cover.png
+# a folder with folders in it, for Add a folder
+mkdir -p "folder/in/deeper"
+ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=262:duration=8" -metadata title="Top Of The Folder" folder/top.mp3
+ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=294:duration=8" -metadata title="One Folder Down" folder/in/one.flac
+ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=349:duration=8" -metadata title="Two Folders Down" folder/in/deeper/two.mp3
+# longer than the browser's decoder gets (30 minutes)
+ffmpeg -loglevel error -y -f lavfi -i "anullsrc=r=44100:cl=stereo" -t 1860 -b:a 32k -metadata title="Thirty One Minutes" long.mp3

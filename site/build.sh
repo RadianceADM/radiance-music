@@ -28,5 +28,9 @@ cp $ORT/dist/{ort.webgpu.bundle.min.mjs,ort-wasm-simd-threaded.asyncify.mjs,ort-
 echo "gzipped bytes of our .wasm:"; gzip -c site/pkg/radiance_web_bg.wasm | wc -c
 # the free songs: fetched once, checked by sha256, never in git
 "$BUN" site/free.mjs
+# our own plain covers for the free songs' albums
+"$BUN" site/covers.mjs
 # the app (site/dist): static files, any base path
 (cd site && "$BUN" run typecheck && "$BUN" run build)
+# the text pages into dist, then the service worker that keeps the app and them
+(cd site && node pages/build.mjs && node sw.mjs)

@@ -1,4 +1,4 @@
-// The service worker: the app opens offline. It keeps only this site's own files, by version.
+// The service worker: the app and its text pages open offline. It keeps only this site's own files, by version.
 // Pages come from the network first, so a new version is never held back; the version before is kept
 // one round for tabs still open on it. The models keep their own store across versions.
 const VERSION = "__VERSION__";
@@ -40,12 +40,23 @@ async function page(request) {
   try {
     return await keep(CACHE, request, await fetch(request, { signal: slow.signal }));
   } catch (e) {
-    const kept = (await caches.match(request, { ignoreSearch: true })) || (await caches.match(root));
+    const kept = (await caches.match(request, { ignoreSearch: true })) || (await other(new URL(request.url)));
     if (kept) return kept;
     return fetch(request); // slow, and nothing kept: wait for it
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** An address not kept as asked: the app's own gets the app. A page never does: it's its folder
+ * (or nothing, and the browser says it's offline). */
+async function other(url) {
+  const at = url.pathname.slice(root.pathname.length).replace(/index\.html$/, "");
+  if (!at) return caches.match(root);
+  const folder = new URL(at.replace(/\/?$/, "/"), root);
+  if (!(await caches.match(folder))) return undefined;
+  // (without its slash the page's own links would point wrong: send it there)
+  return url.pathname === folder.pathname ? caches.match(folder) : Response.redirect(folder.href);
 }
 
 self.addEventListener("fetch", (e) => {

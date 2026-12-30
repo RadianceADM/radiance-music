@@ -90,11 +90,12 @@ export class Library {
     private now = () => Date.now(),
     private free: readonly FreeSong[] = [],
     private fetchFree: (song: FreeSong) => Promise<File> = () => Promise.reject(new Error("no free songs here")),
+    private fetchCover: (song: FreeSong) => Promise<Blob | undefined> = async () => undefined,
   ) {}
 
   /** A free song as nobody touched it: playable, but not yet part of the library's lists. */
   private untouched(f: FreeSong): Song {
-    return { id: f.sha256, title: f.title, artist: f.artist, album: f.album, genres: [f.genre], track: 0, seconds: f.seconds, format: "MP3", size: 0, file: f.file, added: 0, liked: 0, plays: 0, skips: 0, cover: false, lyrics: "", free: true };
+    return { id: f.sha256, title: f.title, artist: f.artist, album: f.album, genres: [f.genre], track: 0, seconds: f.seconds, format: "MP3", size: 0, file: f.file, added: 0, liked: 0, plays: 0, skips: 0, cover: true, lyrics: "", free: true };
   }
 
   private withFree(songs: Song[]) {
@@ -232,7 +233,7 @@ export class Library {
       liked: 0,
       plays: 0,
       skips: 0,
-      cover: !!tags.cover,
+      cover: !!tags.cover || this.free.some((f) => f.sha256 === id),
       lyrics: lrc || tags.lyrics,
     };
     await this.db.write(["songs", "files", "covers", "thumbs"], (of) => {
@@ -295,8 +296,10 @@ export class Library {
   isFetching(id: string) {
     return this.fetching.has(id);
   }
-  cover(id: string, small: boolean) {
-    return small ? this.db.get<Blob>("thumbs", id).then((t) => t ?? this.db.get<Blob>("covers", id)) : this.db.get<Blob>("covers", id);
+  async cover(id: string, small: boolean) {
+    const kept = (small ? await this.db.get<Blob>("thumbs", id) : undefined) ?? (await this.db.get<Blob>("covers", id));
+    const free = kept ? undefined : this.free.find((f) => f.sha256 === id);
+    return free ? this.fetchCover(free) : kept;
   }
 
   /** The person's own lyrics for a song (Edit Lyrics, or a .lrc added later). */

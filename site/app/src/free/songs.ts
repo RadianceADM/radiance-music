@@ -3,6 +3,7 @@
 // build). A song is served from our own address, fetched only when it's played or kept.
 import catalog from "./catalog.json";
 import { t } from "../strings";
+import { coverPath } from "./cover";
 
 export interface FreeSong {
   file: string;
@@ -28,6 +29,12 @@ export const FREE: readonly FreeSong[] = catalog.songs;
 export const FREE_IDS = FREE.map((s) => s.sha256);
 const byId = new Map(FREE.map((s) => [s.sha256, s]));
 export const freeSong = (id: string | null | undefined) => (id ? byId.get(id) : undefined);
+
+/** A free song's cover (ours, per album: covers.mjs makes them), from our own address. */
+export async function fetchCover(song: FreeSong, base: URL) {
+  const res = await fetch(new URL(coverPath(song.album), base)).catch(() => null);
+  return res?.ok ? res.blob() : undefined;
+}
 
 /** The song's file, from our own address. Says why when it can't be had. */
 export async function fetchFree(song: FreeSong, base: URL): Promise<File> {

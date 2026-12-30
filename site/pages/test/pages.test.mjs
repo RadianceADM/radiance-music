@@ -103,6 +103,17 @@ test("the HTML is valid", async () => {
   }
 });
 
+test("the pages name no YouTube, and the model's licence is said with no question left open", () => {
+  for (const out of [plain, adsOn]) for (const { where } of every) {
+    assert.doesNotMatch(read(out, where), /youtube|confirming|kinukumpirma/i, where);
+    assert.doesNotMatch(read(out, where), /OWNER/, where);
+  }
+  for (const l of LANGS) {
+    const html = read(plain, `${l.dir}licences/`);
+    for (const must of ["10.21105/joss.02154", "distributed under a MIT license", "Copyright (c) 2019-present, Deezer SA.", "Permission is hereby granted"]) assert.ok(html.includes(must), `${l.name}: ${must}`);
+  }
+});
+
 test("while the address is undecided: noindex, no canonical, no sitemap", () => {
   for (const { where } of every) {
     const html = read(plain, where);
