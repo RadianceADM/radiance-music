@@ -309,10 +309,12 @@ impl Ui {
                         });
                         add("Liked Songs and playlists", &line).add_suffix(&on);
                     }
-                    SyncState::Held(_) => {
+                    SyncState::Held(shown) => {
+                        // the set drawn here goes back with the answer, so it counts only for what was read
+                        let set = shown.set;
                         add("Removed on another device", &line).add_prefix(&warning());
-                        add("Keep them", "They stay here and go back to your account.").add_suffix(&icon_button("emblem-favorite-symbolic", "Keep Them", true, |_| sync::decide(Decision::Keep)));
-                        add("Remove them", "Their saved files go to the Trash.").add_suffix(&icon_button("user-trash-symbolic", "Remove Here Too", false, |_| sync::decide(Decision::Remove)));
+                        add("Keep them", "They stay here and go back to your account.").add_suffix(&icon_button("emblem-favorite-symbolic", "Keep Them", true, move |_| sync::decide(Decision::Keep, set)));
+                        add("Remove them", "Their saved files go to the Trash.").add_suffix(&icon_button("user-trash-symbolic", "Remove Here Too", false, move |_| sync::decide(Decision::Remove, set)));
                     }
                     _ => {
                         let row = add("Liked Songs and playlists", &line);

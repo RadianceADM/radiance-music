@@ -290,8 +290,8 @@ public sealed partial class SettingsPage : Page
             else if (a.Held)
             {
                 box.Children.Add(PageKit.Note("Keep Them puts them back on your account. Remove Here Too moves their saved files to the Recycle Bin."));
-                buttons.Children.Add(PageKit.IconButton("\uEB51", "Keep Them", () => hub.Engine.SyncDecide(false), accent: true));
-                buttons.Children.Add(PageKit.IconButton("\uE74D", "Remove Here Too", () => hub.Engine.SyncDecide(true)));
+                buttons.Children.Add(PageKit.IconButton("\uEB51", "Keep Them", () => hub.Engine.SyncDecide(false, a.HeldSet), accent: true));
+                buttons.Children.Add(PageKit.IconButton("\uE74D", "Remove Here Too", () => hub.Engine.SyncDecide(true, a.HeldSet)));
             }
             else
             {

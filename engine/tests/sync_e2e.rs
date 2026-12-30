@@ -767,6 +767,7 @@ fn an_answer_counts_only_for_the_songs_it_was_given_for() {
     let held = sync::round_decided(&admin.base, "t", "A", &a, &mut asking).unwrap();
     assert_eq!(counts(held), Some((40, 0, 0)), "more than was answered about");
     assert_eq!(a.0.liked().len(), 40);
+    assert_ne!(held.unwrap().set, shown.set, "the new set is what's asked about now");
     // then fewer than would be asked about on their own: still not what was answered about
     pause();
     b.0.set_liked(&many(0..35));

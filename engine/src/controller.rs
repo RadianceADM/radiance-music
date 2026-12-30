@@ -1472,9 +1472,9 @@ impl Controller {
         crate::sync::turn_on();
     }
 
-    /// Account's answer about songs removed on another device.
-    pub fn sync_decide(&self, remove: bool) {
-        crate::sync::decide(if remove { crate::sync::Decision::Remove } else { crate::sync::Decision::Keep });
+    /// Account's answer about songs removed on another device; `shown`: the set the screen showed.
+    pub fn sync_decide(&self, remove: bool, shown: u64) {
+        crate::sync::decide(if remove { crate::sync::Decision::Remove } else { crate::sync::Decision::Keep }, shown);
     }
 
     /// Sign Out (here and there).

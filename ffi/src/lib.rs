@@ -1728,6 +1728,8 @@ pub struct AccountView {
     pub sync_on: bool,
     /// Songs or playlists removed elsewhere wait for Keep Them or Remove Here Too.
     pub held: bool,
+    /// Which ones are waiting; handed back with the answer (0: none).
+    pub held_set: u64,
     /// Signing in: what it's doing ("Finish signing in with Google in your browser…"), or nothing.
     pub busy: String,
     /// The browser's sign-in address: the app opens it (once).
@@ -1740,7 +1742,7 @@ pub fn account_view(account: Option<(String, String)>, state: &radiance_engine::
     match account {
         None => {
             let line = if *state == SyncState::Ended { ENDED } else { SIGNED_OUT };
-            AccountView { signed_in: false, name: String::new(), email: String::new(), line: line.into(), problem: false, syncing: false, sync_on: false, held: false, busy, sign_in_url }
+            AccountView { signed_in: false, name: String::new(), email: String::new(), line: line.into(), problem: false, syncing: false, sync_on: false, held: false, held_set: 0, busy, sign_in_url }
         }
         Some((name, email)) => {
             // before the worker has caught up with a sign-in or Turn On Sync, it says it's syncing
@@ -1758,6 +1760,7 @@ pub fn account_view(account: Option<(String, String)>, state: &radiance_engine::
                 syncing: state == SyncState::Syncing,
                 sync_on: on,
                 held: matches!(state, SyncState::Held(_)),
+                held_set: if let SyncState::Held(h) = &state { h.set } else { 0 },
                 busy,
                 sign_in_url,
             }
@@ -1957,8 +1960,8 @@ impl MusicEngine {
     pub fn sync_turn_on(&self) {
         self.inner.sync_turn_on();
     }
-    pub fn sync_decide(&self, remove: bool) {
-        self.inner.sync_decide(remove);
+    pub fn sync_decide(&self, remove: bool, held_set: u64) {
+        self.inner.sync_decide(remove, held_set);
     }
 
     pub fn storage(&self) -> StorageView {
@@ -2528,8 +2531,8 @@ mod tests {
         let wrong = view(who(), SyncState::Problem("Too big.".into()), true, None);
         assert!(wrong.problem);
         assert_eq!(wrong.line, "Too big.");
-        let held = view(who(), SyncState::Held(Held { songs: 30, lists: 0, cut: 0, set: 0 }), true, None);
-        assert!(held.held && held.line.starts_with("30 liked songs removed"), "{}", held.line);
+        let held = view(who(), SyncState::Held(Held { songs: 30, lists: 0, cut: 0, set: 9 }), true, None);
+        assert!(held.held && held.held_set == 9 && held.line.starts_with("30 liked songs removed"), "{}", held.line);
         // signed in for ratings only
         assert!(!view(who(), SyncState::Synced { at_ms: now }, false, None).sync_on);
         // just signed in, before the first round: it says it's syncing, not "sign in"

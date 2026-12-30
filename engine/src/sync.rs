@@ -604,11 +604,11 @@ pub fn sync_now() {
     }
 }
 
-/// Remove Here Too, or Keep Them: for the ones being shown.
-pub fn decide(d: Decision) {
-    let SyncState::Held(shown) = state() else { return };
+/// Remove Here Too, or Keep Them, for the set the screen showed ([Held::set] as it was drawn, never read at the
+/// press): if what's held has changed since, the answer counts for nothing and it's asked again.
+pub fn decide(d: Decision, shown: u64) {
     if let Ok(mut w) = worker().wake.lock() {
-        w.decision = Some((d, shown.set));
+        w.decision = Some((d, shown));
         w.now = true;
         worker().bell.notify_all();
     }
@@ -884,5 +884,13 @@ mod tests {
         assert_eq!(state_words(&SyncState::Problem("Too big.".into()), 0), "Too big.");
         assert_eq!(foot_words(&SyncState::Waiting, 0), "Waiting for internet");
         assert_eq!(foot_words(&SyncState::Problem("Too big.".into()), 0), "Not synced: open Account");
+    }
+
+    #[test]
+    fn an_answer_keeps_the_set_the_screen_showed() {
+        // what's held has moved on by the time of the press
+        set_state(SyncState::Held(Held { songs: 40, lists: 0, cut: 0, set: 2 }));
+        decide(Decision::Remove, 1);
+        assert_eq!(worker().wake.lock().unwrap().decision, Some((Decision::Remove, 1)));
     }
 }
