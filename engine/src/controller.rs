@@ -148,6 +148,8 @@ pub struct RatingState {
     pub busy: String,
     /// The browser's sign-in address, for the app to open (once).
     pub sign_in_url: Option<String>,
+    /// Why the last sign-in didn't go, or nothing.
+    pub sign_in_error: String,
     pub outcome: Option<RateOutcome>,
 }
 
@@ -3544,6 +3546,7 @@ impl Engine {
         self.rating_stop.store(false, Ordering::SeqCst);
         self.set_rating(|r| {
             r.sign_in_url = None;
+            r.sign_in_error.clear();
             r.busy = radiance_core::words::RATE_GETTING_READY.into();
         });
         let (sources, shared, stop) = (self.shared.sources.clone(), self.shared.clone(), self.rating_stop.clone());
@@ -3571,7 +3574,11 @@ impl Engine {
                         crate::sync::turn_on();
                         e.toast("Signed in. Your Liked Songs and playlists will sync.".into());
                     }
-                    Err(f) => e.toast(f.sign_in_words()),
+                    Err(f) => {
+                        let why = f.sign_in_words();
+                        e.set_rating(|r| r.sign_in_error = why.clone());
+                        e.toast(why);
+                    }
                 }
             },
         );

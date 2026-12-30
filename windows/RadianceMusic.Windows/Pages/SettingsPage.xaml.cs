@@ -263,6 +263,13 @@ public sealed partial class SettingsPage : Page
         {
             box.Children.Add(new TextBlock { Text = "Not signed in", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"], Margin = new Thickness(0, 8, 0, 0) });
             box.Children.Add(PageKit.Note(a.Line));
+            if (a.Error.Length > 0 && a.Busy.Length == 0)
+            {
+                var failed = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                failed.Children.Add(new FontIcon { Glyph = "\uE7BA", FontSize = 14, Foreground = (Brush)Application.Current.Resources["SystemFillColorCautionBrush"] });
+                failed.Children.Add(new TextBlock { Text = "Sign-in didn't finish. " + a.Error, TextWrapping = TextWrapping.Wrap, MaxWidth = 700, Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"] });
+                box.Children.Add(failed);
+            }
             if (a.Busy.Length > 0)
             {
                 box.Children.Add(PageKit.Note(a.Busy));

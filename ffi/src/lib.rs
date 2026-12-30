@@ -1730,6 +1730,8 @@ pub struct AccountView {
     pub held: bool,
     /// Which ones are waiting; handed back with the answer (0: none).
     pub held_set: u64,
+    /// Why the last sign-in didn't go, or nothing.
+    pub error: String,
     /// Signing in: what it's doing ("Finish signing in with Google in your browser…"), or nothing.
     pub busy: String,
     /// The browser's sign-in address: the app opens it (once).
@@ -1742,7 +1744,7 @@ pub fn account_view(account: Option<(String, String)>, state: &radiance_engine::
     match account {
         None => {
             let line = if *state == SyncState::Ended { ENDED } else { SIGNED_OUT };
-            AccountView { signed_in: false, name: String::new(), email: String::new(), line: line.into(), problem: false, syncing: false, sync_on: false, held: false, held_set: 0, busy, sign_in_url }
+            AccountView { signed_in: false, name: String::new(), email: String::new(), line: line.into(), problem: false, syncing: false, sync_on: false, held: false, held_set: 0, error: String::new(), busy, sign_in_url }
         }
         Some((name, email)) => {
             // before the worker has caught up with a sign-in or Turn On Sync, it says it's syncing
@@ -1761,6 +1763,7 @@ pub fn account_view(account: Option<(String, String)>, state: &radiance_engine::
                 sync_on: on,
                 held: matches!(state, SyncState::Held(_)),
                 held_set: if let SyncState::Held(h) = &state { h.set } else { 0 },
+                error: String::new(),
                 busy,
                 sign_in_url,
             }
@@ -1945,7 +1948,9 @@ impl MusicEngine {
     pub fn account(&self) -> AccountView {
         let r = self.inner.rating();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-        account_view(r.account, &radiance_engine::sync::state(), radiance_engine::feedback::sync_on(), radiance_engine::sync::last_synced(), r.busy, r.sign_in_url, now)
+        let mut view = account_view(r.account, &radiance_engine::sync::state(), radiance_engine::feedback::sync_on(), radiance_engine::sync::last_synced(), r.busy, r.sign_in_url, now);
+        view.error = r.sign_in_error;
+        view
     }
     /// Who's signed in, read again (Account shown).
     pub fn account_check(&self) {
