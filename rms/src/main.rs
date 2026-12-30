@@ -1,8 +1,14 @@
 //! `rms`: starts Radiance Music Server with what its environment says (see
 //! Config in lib.rs, and the README for every setting).
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    // first, while there is one thread: the splitter's library sends no usage reports to Microsoft
+    // (ONNX Runtime reads this as it loads; with_telemetry(false) alone doesn't stop them on Linux, card #1826)
+    std::env::set_var("ORT_DISABLE_TELEMETRY", "1");
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("the async runtime").block_on(run());
+}
+
+async fn run() {
     let cfg = rms::Config::from_env();
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("Radiance Music Server {}", rms::VERSION);

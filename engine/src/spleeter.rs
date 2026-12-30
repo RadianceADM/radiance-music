@@ -197,7 +197,8 @@ fn environment(runtime: &Path) -> Result<&'static Environment, String> {
     }
     #[cfg(windows)]
     load_c_runtime(runtime.parent().unwrap_or(Path::new(".")))?;
-    let made = ort::init_from(runtime).map_err(|e| format!("ONNX Runtime: {e}"))?.build().map_err(|e| format!("ONNX Runtime: {e}"))?;
+    // (with_telemetry(false): Windows' own events; Linux needs ORT_DISABLE_TELEMETRY too, see quiet_onnx_runtime)
+    let made = ort::init_from(runtime).map_err(|e| format!("ONNX Runtime: {e}"))?.with_telemetry(false).build().map_err(|e| format!("ONNX Runtime: {e}"))?;
     let made: &'static Environment = Box::leak(Box::new(made));
     *env = Some(made);
     Ok(made)

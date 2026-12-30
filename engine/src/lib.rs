@@ -10,6 +10,14 @@ pub const APP_ID: &str = "io.github.radianceadm.Music";
 /// The engine's version: the computer app's.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// ONNX Runtime (the splitter's library, from Microsoft) sends usage reports to mobile.events.data.microsoft.com
+/// unless ORT_DISABLE_TELEMETRY is set before the library loads; its own setting in code doesn't stop them on Linux
+/// (card #1826). Each program calls this first, while it has one thread, and child processes inherit it.
+/// (Safe to call: edition 2021, and nothing else is reading the environment yet.)
+pub fn quiet_onnx_runtime() {
+    std::env::set_var("ORT_DISABLE_TELEMETRY", "1");
+}
+
 pub mod align;
 pub mod art;
 pub mod comref;

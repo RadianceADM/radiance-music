@@ -27,7 +27,8 @@ COPY --from=build /src/target/release/rms /usr/local/bin/rms
 RUN useradd --uid 10001 --no-create-home --home-dir /data --shell /usr/sbin/nologin rms \
  && mkdir -p /data && chown rms:rms /data
 USER rms
-ENV RMS_DATA=/data \
+ENV ORT_DISABLE_TELEMETRY=1 \
+    RMS_DATA=/data \
     RMS_BIND=0.0.0.0:8080 \
     HOME=/data
 VOLUME /data

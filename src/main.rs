@@ -1072,6 +1072,8 @@ fn app_link(args: &[String]) -> Option<String> {
 }
 
 fn main() -> glib::ExitCode {
+    // first, while there is one thread: the splitter's library sends no usage reports
+    radiance_engine::quiet_onnx_runtime();
     #[cfg(windows)]
     windows_paths();
     let args: Vec<String> = std::env::args().collect();

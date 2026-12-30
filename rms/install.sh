@@ -96,6 +96,8 @@ if [ -n "$DOMAIN" ]; then bind="127.0.0.1:8080"; else bind="0.0.0.0:$PORT"; fi
 {
   echo "# Radiance Music Server's settings (install.sh writes them; see the README)"
   echo "RMS_DATA=$DATA"
+  # the splitter's library (ONNX Runtime) sends no usage reports to Microsoft
+  echo "ORT_DISABLE_TELEMETRY=1"
   echo "RMS_BIND=$bind"
   [ -n "$DOMAIN" ] && echo "RMS_DOMAIN=$DOMAIN"
   [ -n "$KEY" ] && echo "RMS_SETUP_KEY=$KEY"

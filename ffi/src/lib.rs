@@ -326,6 +326,7 @@ impl MusicEngine {
     /// Starts the engine (the internet's real sources). Err when one runs already.
     #[uniffi::constructor]
     pub fn start(listener: Arc<dyn EngineListener>) -> Result<Arc<Self>, EngineError> {
+        radiance_engine::quiet_onnx_runtime(); // before the engine's threads
         // this process is the Windows beta: its own updates, version and log (stage 4a)
         radiance_engine::update::set_beta(&beta_version());
         Self::with(listener, Arc::new(Real))
@@ -335,6 +336,7 @@ impl MusicEngine {
     /// release line's updates, its own log and firewall rule).
     #[uniffi::constructor]
     pub fn start_native(listener: Arc<dyn EngineListener>, version: String) -> Result<Arc<Self>, EngineError> {
+        radiance_engine::quiet_onnx_runtime(); // before the engine's threads
         radiance_engine::update::set_native(&version);
         Self::with(listener, Arc::new(Real))
     }

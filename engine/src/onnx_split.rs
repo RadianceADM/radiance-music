@@ -39,7 +39,7 @@ pub struct Took {
 pub fn split(runtime: &Path, model: &Path, song: &Path, out: &Path, threads: usize, report: &dyn Fn(f64)) -> Result<(Vec<String>, Took), String> {
     let mut took = Took::default();
     let t = Instant::now();
-    let env = ort::init_from(runtime).map_err(|e| format!("ONNX Runtime: {e}"))?.build().map_err(|e| e.to_string())?;
+    let env = ort::init_from(runtime).map_err(|e| format!("ONNX Runtime: {e}"))?.with_telemetry(false).build().map_err(|e| e.to_string())?;
     let mut builder = Session::builder(&env)
         .map_err(|e| e.to_string())?
         .with_optimization_level(GraphOptimizationLevel::Level3)

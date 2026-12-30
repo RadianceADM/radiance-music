@@ -9,6 +9,7 @@
   - **Offline:** changes wait and go when the internet is back. Account says when it last synced.
   - **Signing out** keeps your lists on this computer as they are; they just stop syncing. Your saved files never leave the computer: only the songs' names and details are kept with your account.
   - **Signed in before for ratings?** Nothing is sent until you press Turn On Sync in Account.
+- **No usage reports to Microsoft:** the splitter's library no longer sends usage reports to Microsoft; earlier Linux versions did.
 
 ## v0.7.27 — 2026-12-30
 
