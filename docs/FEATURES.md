@@ -24,7 +24,7 @@ marked 🔜.
 | Made for you mix (songs like your most-played likes) | ✅ | ✅ | ✅ | ❌ | ❌ | the phone's "Play your mix" shuffles your liked songs |
 | Home rows: recently played, liked songs | ✅ | ✅ | ✅ | ✅ | 🔜 | |
 | Albums, Artists, Genres pages | ✅ | ✅ | ✅ | ❌ | 🔜 | |
-| Playlists (make, add, rename, delete) | ✅ | ✅ | ✅ | ❌ | ❌ | |
+| Playlists (make, add, rename, delete) | ✅ | ✅ | ✅ | ✅ | ❌ | |
 | Account: Liked Songs and playlists on every device | ✅ | ✅ | ✅ | ✅ | 🔜 | computer 0.7.28 (Menu › Account…; the beta: Settings › Account), phone 1.4.0: sign in with Google; likes, unlikes and playlist changes sync within seconds, the later change wins; many removals at once wait for Keep Them or Remove Here Too; signing out keeps the lists (Board #1757; iPhone #1760) |
 | History | ✅ | ✅ | ✅ | ✅ | 🔜 | computer keeps 1000, phone 300; iPhone: 300 |
 | Liked Songs: A to Z rail, own search, Play, Shuffle | ✅ | ✅ | ✅ | ✅ | 🔜 | |
