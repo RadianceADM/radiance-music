@@ -35,11 +35,13 @@
   .sing-lane { height: 96px; }
   .sing-lines { min-height: 90px; }
 }
-/* a narrow phone: the top stays one row, a long title cut short between its two buttons */
+/* a phone: the two buttons keep one row, and the title has its own line under them */
 @media (max-width: 599px) {
-  .sing-top { flex-wrap: nowrap; }
   .sing-top .btn { flex: none; white-space: nowrap; }
-  .sing-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .sing-title { order: 1; flex: 0 0 100%; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  /* (the title's line costs height: the lyrics give up spare room so the controls stay on screen
+     with a warning showing) */
+  .sing-lines { min-height: 68px; }
 }
 @media (min-width: 1400px) { .sing-lane { height: 240px; } }
 /* a phone: the control under its words */

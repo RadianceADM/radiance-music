@@ -176,11 +176,21 @@ try {
   await main.getByText("Transpose +1").waitFor();
   await main.getByRole("button", { name: "Transpose down a semitone" }).click();
   await axe("Sing");
+  // a phone: the buttons on one row, the title on one line under them, a very long one cut short
+  const title = await page.locator(".sing-title").textContent();
   for (const width of [390, 360]) {
-    await page.setViewportSize({ width, height: 780 });
-    const top = await page.locator(".sing-top").evaluate((el) => [...el.children].map((c) => c.getBoundingClientRect().toJSON()));
-    const middles = top.map((r) => r.y + r.height / 2);
-    check(Math.max(...middles) - Math.min(...middles) < 2 && top[1].height < 30 && top.every((r) => r.x >= 0 && r.right <= width), `at ${width}: Done Singing, the title and Microphone… are one row`);
+    await page.setViewportSize({ width, height: 740 });
+    for (const [what, text] of [["the title", title], ["a very long title", title.repeat(5)]]) {
+      const [back, name, mic, cut] = await page.locator(".sing-top").evaluate((el, text) => {
+        const h = el.querySelector(".sing-title");
+        h.textContent = text;
+        return [...[...el.children].map((c) => c.getBoundingClientRect().toJSON()), h.scrollWidth > h.clientWidth];
+      }, text);
+      const row = Math.abs(back.y - mic.y) < 2 && back.right < mic.x;
+      const under = name.y >= back.bottom && name.height < 30 && Math.abs(name.x + name.width / 2 - width / 2) < 2;
+      check(row && under && mic.right <= width && cut === (what === "a very long title"), `at ${width}, ${what}: the buttons one row, the title centred on one line under them${cut ? ", cut short" : ""}`);
+    }
+    await page.locator(".sing-title").evaluate((h, title) => (h.textContent = title), title);
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   await main.getByRole("button", { name: "Record", exact: true }).click();
