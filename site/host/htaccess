@@ -15,8 +15,12 @@ AddType application/octet-stream .onnx
     Header set X-Content-Type-Options "nosniff"
     Header set Referrer-Policy "no-referrer"
     Header set Permissions-Policy "microphone=(self)"
-    # everything is asked for again (a 304 when unchanged); what has a hash in its name says otherwise
-    Header set Cache-Control "no-cache"
+    # everything is asked for again (a 304 when unchanged); what has a hash in its name says otherwise.
+    # In a <FilesMatch>, because the site around this folder may set a year for every .js with one of its own,
+    # and those win over a plain Header line: a year-old sw.js would hold every update back.
+    <FilesMatch ".">
+        Header set Cache-Control "no-cache"
+    </FilesMatch>
     # (the documents only: the workers keep the rules of the page that starts them; each page's own
     # <meta> policy is stricter still)
     <FilesMatch "\.html$">
