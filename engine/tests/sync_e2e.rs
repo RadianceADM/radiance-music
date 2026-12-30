@@ -10,7 +10,7 @@ use radiance_core::library_sync::{merge_like, merge_playlist, LikeRow, PlaylistR
 use radiance_core::track::{Source, Track};
 use radiance_engine::db::Store;
 use radiance_engine::feedback::Failure;
-use radiance_engine::sync::{self, Decision, Held, Local, Removals};
+use radiance_engine::sync::{self, Asking, Decision, Held, Local, Removals};
 use serde_json::{json, Value};
 
 #[derive(Default)]
@@ -80,6 +80,21 @@ impl Admin {
             "empty" => return (200, json!({})),
             "nonsense" => return (200, json!("<html>Down for maintenance</html>")),
             "down" => return (500, Value::Null),
+            // account "t"'s rows with fields missing or of another kind, all newer than anything on a device
+            "halfrows" if line.starts_with("GET") => {
+                let all = self.accounts.lock().unwrap();
+                let acc = all.get("t").unwrap();
+                let late = 4_000_000_000_000i64;
+                let mut lists = Vec::new();
+                for (p, _) in acc.lists.values() {
+                    lists.push(json!({"uid": p.uid, "name": p.name, "changed_at_ms": late, "gone_at_ms": null}));
+                    lists.push(json!({"uid": p.uid, "name": p.name, "songs": "none", "changed_at_ms": late, "gone_at_ms": null}));
+                    lists.push(json!({"uid": p.uid, "songs": [], "changed_at_ms": late, "gone_at_ms": null}));
+                    lists.push(json!({"uid": p.uid, "name": p.name, "songs": [{"track": {}}], "changed_at_ms": late, "gone_at_ms": null}));
+                }
+                let likes: Vec<Value> = acc.likes.keys().flat_map(|k| [json!({"key": k, "gone_at_ms": late}), json!({"key": k, "liked_at_ms": 1, "gone_at_ms": "later"})]).collect();
+                return (200, json!({"rev": acc.rev + 1, "likes": likes, "playlists": lists, "next": null}));
+            }
             _ => {}
         }
         if line.contains("&page=") {
@@ -194,17 +209,20 @@ impl Local for Device {
     fn set_synced_for(&self, who: &str) {
         self.0.set_meta_text("sync_account", who)
     }
-    fn resend_all(&self) {
-        self.0.resend_all()
+    fn resend_all(&self) -> bool {
+        self.0.resend_all();
+        true
     }
-    fn removals(&self, likes: &[LikeRow], lists: &[PlaylistRow]) -> Removals {
-        self.0.removals(likes, lists)
+    fn removals(&self, likes: &[LikeRow], lists: &[PlaylistRow]) -> Option<Removals> {
+        Some(self.0.removals(likes, lists))
     }
-    fn keep(&self, r: &Removals) {
-        self.0.keep_removals(r)
+    fn keep(&self, r: &Removals) -> bool {
+        self.0.keep_removals(r);
+        true
     }
-    fn clear_gone(&self) {
-        self.0.clear_gone()
+    fn clear_gone(&self) -> bool {
+        self.0.clear_gone();
+        true
     }
     fn joined(&self) -> bool {
         self.0.meta("sync_joined") != 0
@@ -215,7 +233,8 @@ impl Local for Device {
 }
 
 /// A device whose database can't take what comes from the account.
-struct Broken(Store);
+/// A device whose database fails at one thing.
+struct Broken(Store, &'static str);
 
 impl Local for Broken {
     fn unsent(&self) -> (Vec<LikeRow>, Vec<PlaylistRow>) {
@@ -225,6 +244,7 @@ impl Local for Broken {
         self.0.mark_sent(likes, lists)
     }
     fn apply(&self, _likes: Vec<LikeRow>, _lists: Vec<PlaylistRow>) -> bool {
+        assert_eq!(self.1, "apply", "nothing is applied once the database has failed");
         false
     }
     fn rev(&self) -> i64 {
@@ -248,17 +268,26 @@ impl Local for Broken {
     fn set_synced_for(&self, who: &str) {
         self.0.set_meta_text("sync_account", who)
     }
-    fn resend_all(&self) {
-        self.0.resend_all()
+    fn resend_all(&self) -> bool {
+        self.0.resend_all();
+        true
     }
-    fn removals(&self, likes: &[LikeRow], lists: &[PlaylistRow]) -> Removals {
-        self.0.removals(likes, lists)
+    fn removals(&self, likes: &[LikeRow], lists: &[PlaylistRow]) -> Option<Removals> {
+        (self.1 != "removals").then(|| self.0.removals(likes, lists))
     }
-    fn keep(&self, r: &Removals) {
-        self.0.keep_removals(r)
+    fn keep(&self, r: &Removals) -> bool {
+        if self.1 == "keep" {
+            return false;
+        }
+        self.0.keep_removals(r);
+        true
     }
-    fn clear_gone(&self) {
-        self.0.clear_gone()
+    fn clear_gone(&self) -> bool {
+        if self.1 == "clear_gone" {
+            return false;
+        }
+        self.0.clear_gone();
+        true
     }
     fn joined(&self) -> bool {
         self.0.meta("sync_joined") != 0
@@ -412,7 +441,7 @@ fn rev_waits_when_changes_cant_be_kept() {
     let a = Device(Store::memory());
     a.0.set_liked(&[song("1")]);
     sync::round(&admin.base, "t", "A", &a).unwrap();
-    let b = Broken(Store::memory());
+    let b = Broken(Store::memory(), "apply");
     assert!(sync::round(&admin.base, "t", "A", &b).is_err());
     assert_eq!(b.rev(), 0, "what wasn't kept is asked for again");
 }
@@ -475,21 +504,22 @@ fn many_removals_at_once_wait_to_be_asked_then_go() {
     let admin = Admin::start();
     let (a, _b) = cleared_elsewhere(&admin, 0);
     for _ in 0..2 {
-        assert_eq!(sync::round(&admin.base, "t", "A", &a).unwrap(), Some(Held { songs: 40, lists: 0 }));
+        assert_eq!(counts(sync::round(&admin.base, "t", "A", &a).unwrap()), Some((40, 0, 0)));
         assert_eq!(a.0.liked().len(), 40, "nothing is taken out while it waits");
     }
-    let mut decision = Some(Decision::Remove);
-    assert_eq!(sync::round_decided(&admin.base, "t", "A", &a, &mut decision).unwrap(), None);
-    assert!(a.0.liked().is_empty() && decision.is_none());
+    let held = sync::round(&admin.base, "t", "A", &a).unwrap().unwrap();
+    let mut asking = answered(Decision::Remove, held);
+    assert_eq!(sync::round_decided(&admin.base, "t", "A", &a, &mut asking).unwrap(), None);
+    assert!(a.0.liked().is_empty() && asking.said.is_none());
 }
 
 #[test]
 fn many_removals_kept_go_back_to_the_account() {
     let admin = Admin::start();
     let (a, b) = cleared_elsewhere(&admin, 2);
-    assert!(sync::round(&admin.base, "t", "A", &a).unwrap().is_some());
+    let held = sync::round(&admin.base, "t", "A", &a).unwrap().unwrap();
     pause();
-    sync::round_decided(&admin.base, "t", "A", &a, &mut Some(Decision::Keep)).unwrap();
+    sync::round_decided(&admin.base, "t", "A", &a, &mut answered(Decision::Keep, held)).unwrap();
     assert_eq!(a.0.liked().len(), 40);
     assert_eq!(sync::round(&admin.base, "t", "A", &a).unwrap(), None);
     sync::round(&admin.base, "t", "A", &b).unwrap();
@@ -636,4 +666,143 @@ fn a_big_library_goes_and_comes_in_parts() {
     sync::round(&admin.base, "t", "A", &b).unwrap();
     assert_eq!(b.0.liked().len(), 1200);
     println!("1200 songs joined in {:?}", started.elapsed());
+}
+
+fn counts(held: Option<Held>) -> Option<(usize, usize, usize)> {
+    held.map(|h| (h.songs, h.lists, h.cut))
+}
+
+fn answered(answer: Decision, held: Held) -> Asking {
+    let mut asking = Asking::default();
+    asking.said = Some((answer, held.set));
+    asking
+}
+
+#[test]
+fn a_database_that_cant_say_what_would_go_stops_the_round() {
+    let admin = Admin::start();
+    let a = Device(Store::memory());
+    a.0.set_liked(&[song("1")]);
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    pause();
+    a.0.set_liked(&[]);
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    for what in ["removals", "keep"] {
+        // liked here before the unlike elsewhere was heard of: joining would keep it
+        let b = Broken(Store::memory(), what);
+        b.0.set_liked(&[song("1")]);
+        assert!(sync::round(&admin.base, "t", "A", &b).is_err(), "{what}");
+        assert_eq!((b.rev(), b.joined(), b.0.liked().len()), (0, false, 1), "{what}");
+    }
+    let c = Broken(Store::memory(), "clear_gone");
+    assert!(sync::round(&admin.base, "t", "A", &c).is_err());
+    assert_eq!(c.synced_for(), "", "still to be done next round");
+}
+
+/// Two devices with a playlist of 10; `b` then keeps only its first `left` songs.
+fn cut_elsewhere(admin: &Admin, left: usize) -> (Device, Device) {
+    let (a, b) = (Device(Store::memory()), Device(Store::memory()));
+    let id = a.0.create_playlist("Road");
+    for t in many(0..10) {
+        a.0.add_to_playlist(id, &t);
+    }
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    sync::round(&admin.base, "t", "A", &b).unwrap();
+    pause();
+    for t in many(left as u32..10) {
+        b.0.remove_from_playlist(1, &t.key());
+    }
+    sync::round(&admin.base, "t", "A", &b).unwrap();
+    (a, b)
+}
+
+#[test]
+fn a_playlist_emptied_or_much_cut_elsewhere_waits_to_be_asked() {
+    for left in [0, 3] {
+        let admin = Admin::start();
+        let (a, b) = cut_elsewhere(&admin, left);
+        let held = sync::round(&admin.base, "t", "A", &a).unwrap();
+        assert_eq!(counts(held), Some((0, 0, 1)), "{left}");
+        assert_eq!(a.0.playlists()[0].2.len(), 10, "nothing is taken out while it waits");
+        pause();
+        sync::round_decided(&admin.base, "t", "A", &a, &mut answered(Decision::Keep, held.unwrap())).unwrap();
+        assert_eq!(a.0.playlists()[0].2.len(), 10);
+        sync::round(&admin.base, "t", "A", &b).unwrap();
+        assert_eq!(b.0.playlists()[0].2.len(), 10, "back on the other device");
+    }
+}
+
+#[test]
+fn a_song_or_two_off_a_playlist_is_just_taken() {
+    let admin = Admin::start();
+    let (a, _b) = cut_elsewhere(&admin, 8);
+    assert_eq!(sync::round(&admin.base, "t", "A", &a).unwrap(), None);
+    assert_eq!(a.0.playlists()[0].2.len(), 8);
+}
+
+#[test]
+fn rows_with_missing_fields_are_skipped_never_read_as_empty() {
+    let admin = Admin::start();
+    let a = Device(Store::memory());
+    a.0.set_liked(&[song("1")]);
+    let id = a.0.create_playlist("Road");
+    a.0.add_to_playlist(id, &song("1"));
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    assert_eq!(sync::round(&admin.base, "halfrows", "A", &a).unwrap(), None);
+    assert_eq!(a.0.liked().len(), 1);
+    let lists = a.0.playlists();
+    assert_eq!((lists[0].1.as_str(), lists[0].2.len()), ("Road", 1));
+}
+
+#[test]
+fn an_answer_counts_only_for_the_songs_it_was_given_for() {
+    let admin = Admin::start();
+    let (a, b) = cleared_elsewhere(&admin, 10);
+    let shown = sync::round(&admin.base, "t", "A", &a).unwrap().unwrap();
+    assert_eq!(shown.songs, 30);
+    pause();
+    b.0.set_liked(&[]);
+    sync::round(&admin.base, "t", "A", &b).unwrap();
+    let mut asking = answered(Decision::Remove, shown);
+    let held = sync::round_decided(&admin.base, "t", "A", &a, &mut asking).unwrap();
+    assert_eq!(counts(held), Some((40, 0, 0)), "more than was answered about");
+    assert_eq!(a.0.liked().len(), 40);
+    // then fewer than would be asked about on their own: still not what was answered about
+    pause();
+    b.0.set_liked(&many(0..35));
+    sync::round(&admin.base, "t", "A", &b).unwrap();
+    asking.said = Some((Decision::Remove, held.unwrap().set));
+    for _ in 0..2 {
+        assert_eq!(counts(sync::round_decided(&admin.base, "t", "A", &a, &mut asking).unwrap()), Some((5, 0, 0)));
+        assert_eq!(a.0.liked().len(), 40);
+    }
+}
+
+#[test]
+fn an_answer_is_dropped_with_the_sign_in() {
+    let mut asking = Asking::default();
+    asking.for_sign_in("one");
+    asking.said = Some((Decision::Remove, 7));
+    asking.for_sign_in("one");
+    assert!(asking.said.is_some());
+    for next in ["", "two"] {
+        asking.said = Some((Decision::Remove, 7));
+        asking.for_sign_in(next);
+        assert!(asking.said.is_none(), "{next:?}: signed out, syncing off or another sign-in");
+    }
+    // another account on the same device: asked about nothing, and nothing goes
+    let admin = Admin::start();
+    let (a, _b) = cleared_elsewhere(&admin, 0);
+    let held = sync::round(&admin.base, "t", "A", &a).unwrap().unwrap();
+    sync::round_decided(&admin.base, "t", "B", &a, &mut answered(Decision::Remove, held)).unwrap();
+    assert_eq!(a.0.liked().len(), 40);
+}
+
+#[test]
+fn the_log_never_carries_the_screens_message() {
+    for f in [Failure::Refused("“Secret list” is too long".into()), Failure::Other("Secret list".into())] {
+        assert!(!sync::log_line(&f).contains("Secret"));
+    }
+    let h = Held { songs: 0, lists: 1, cut: 2, set: 0 };
+    assert_eq!(sync::held_words(h), "1 playlist and most songs in 2 playlists removed on another device. Nothing is removed here until you choose.");
 }

@@ -6,7 +6,7 @@ use radiance_core::library_sync::{LikeRow, PlaylistRow};
 use radiance_core::track::{Source, Track};
 use radiance_engine::db::Store;
 use radiance_engine::feedback::Failure;
-use radiance_engine::sync::{self, Decision, Local, Removals};
+use radiance_engine::sync::{self, Asking, Decision, Local, Removals};
 
 struct Device(Store);
 
@@ -47,17 +47,20 @@ impl Local for Device {
     fn set_synced_for(&self, who: &str) {
         self.0.set_meta_text("sync_account", who)
     }
-    fn resend_all(&self) {
-        self.0.resend_all()
+    fn resend_all(&self) -> bool {
+        self.0.resend_all();
+        true
     }
-    fn removals(&self, likes: &[LikeRow], lists: &[PlaylistRow]) -> Removals {
-        self.0.removals(likes, lists)
+    fn removals(&self, likes: &[LikeRow], lists: &[PlaylistRow]) -> Option<Removals> {
+        Some(self.0.removals(likes, lists))
     }
-    fn keep(&self, r: &Removals) {
-        self.0.keep_removals(r)
+    fn keep(&self, r: &Removals) -> bool {
+        self.0.keep_removals(r);
+        true
     }
-    fn clear_gone(&self) {
-        self.0.clear_gone()
+    fn clear_gone(&self) -> bool {
+        self.0.clear_gone();
+        true
     }
     fn joined(&self) -> bool {
         self.0.meta("sync_joined") != 0
@@ -166,7 +169,9 @@ fn two_computers_on_the_real_admin() {
     let held = run(&b).expect("held");
     assert_eq!((held.songs, b.0.liked().len()), (1200, all.len()));
     pause();
-    sync::round_decided(&base, &token, "juan@example.com", &b, &mut Some(Decision::Keep)).expect("kept");
+    let mut asking = Asking::default();
+    asking.said = Some((Decision::Keep, held.set));
+    sync::round_decided(&base, &token, "juan@example.com", &b, &mut asking).expect("kept");
     assert_eq!(run(&a), None);
     assert_eq!(a.0.liked().len(), all.len());
 

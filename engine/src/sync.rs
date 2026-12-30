@@ -32,13 +32,14 @@ pub trait Local {
     fn synced_for(&self) -> String;
     fn set_synced_for(&self, who: &str);
     /// Everything here to be sent again.
-    fn resend_all(&self);
+    fn resend_all(&self) -> bool;
     /// What of `likes` and `lists` (from the account) would take a song or a playlist out of this device.
-    fn removals(&self, likes: &[LikeRow], lists: &[PlaylistRow]) -> Removals;
-    /// Those stay here: each gets a change later than the account's, to be sent.
-    fn keep(&self, r: &Removals);
-    /// Forgets the unlikes and deletes made here (another account mustn't hear of them).
-    fn clear_gone(&self);
+    /// None: the database couldn't say (never "nothing").
+    fn removals(&self, likes: &[LikeRow], lists: &[PlaylistRow]) -> Option<Removals>;
+    /// Those stay here: each gets a change later than the account's, to be sent. False if it couldn't.
+    fn keep(&self, r: &Removals) -> bool;
+    /// Forgets the unlikes and deletes made here (another account mustn't hear of them). False if it couldn't.
+    fn clear_gone(&self) -> bool;
     /// Whether this account's lists have come in here once.
     fn joined(&self) -> bool;
     fn set_joined(&self, joined: bool);
@@ -49,15 +50,42 @@ pub trait Local {
 pub struct Removals {
     pub likes: Vec<LikeRow>,
     pub lists: Vec<PlaylistRow>,
+    /// Playlists that stay, but would arrive emptied or with much cut: (the account's row, the song keys lost).
+    pub cut: Vec<(PlaylistRow, Vec<String>)>,
+    /// One of those alone loses as many songs as is too much for Liked Songs.
+    pub big_cut: bool,
     pub liked: usize,
     pub playlists: usize,
 }
 
+/// Too many to take out of `here` without asking, when more than `most` or half of them.
+pub fn big(gone: usize, here: usize, most: usize) -> bool {
+    gone > most || (gone >= 5 && gone * 2 >= here)
+}
+
+/// Songs: more than this many at once is asked about.
+pub const MOST_SONGS_GONE: usize = 25;
+const MOST_LISTS_GONE: usize = 10;
+
 impl Removals {
+    pub fn is_empty(&self) -> bool {
+        self.likes.is_empty() && self.lists.is_empty() && self.cut.is_empty()
+    }
+
     /// Too much to do without being asked: an empty or broken answer, or a big clean-up elsewhere.
     pub fn too_many(&self) -> bool {
-        let big = |gone: usize, here: usize, most: usize| gone > most || (gone >= 5 && gone * 2 >= here);
-        big(self.likes.len(), self.liked, 25) || big(self.lists.len(), self.playlists, 10)
+        big(self.likes.len(), self.liked, MOST_SONGS_GONE) || big(self.lists.len() + self.cut.len(), self.playlists, MOST_LISTS_GONE) || self.big_cut
+    }
+
+    /// Which songs and playlists exactly, for `who`: an answer is for these and no others.
+    fn mark(&self, who: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut items: Vec<String> = self.likes.iter().map(|l| format!("l {}", l.key)).chain(self.lists.iter().map(|p| format!("p {}", p.uid))).collect();
+        items.extend(self.cut.iter().flat_map(|(p, lost)| lost.iter().map(move |k| format!("c {} {k}", p.uid))));
+        items.sort();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (who, items).hash(&mut h);
+        h.finish()
     }
 }
 
@@ -66,6 +94,10 @@ impl Removals {
 pub struct Held {
     pub songs: usize,
     pub lists: usize,
+    /// Playlists that would be emptied or much cut.
+    pub cut: usize,
+    /// Which ones exactly.
+    pub set: u64,
 }
 
 /// What to do with held removals.
@@ -75,6 +107,25 @@ pub enum Decision {
     Remove,
     /// Keep them here and put them back on the account.
     Keep,
+}
+
+/// What was asked and answered about held removals, between rounds.
+#[derive(Debug, Default)]
+pub struct Asking {
+    /// The answer, and the set it was given for.
+    pub said: Option<(Decision, u64)>,
+    /// Asked and not settled: whatever is held now waits for an answer, however few.
+    asked: bool,
+    sign_in: String,
+}
+
+impl Asking {
+    /// The sign-in this round is for ("": signed out, or syncing off): another one, or none, drops what was asked.
+    pub fn for_sign_in(&mut self, token: &str) {
+        if token.is_empty() || self.sign_in != token {
+            *self = Asking { sign_in: token.into(), ..Asking::default() };
+        }
+    }
 }
 
 /// The most a song's details take on the wire (the admin refuses more).
@@ -201,6 +252,10 @@ fn exchange(resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Resu
     let body: Value = resp.body_mut().with_config().limit(64 << 20).read_json().unwrap_or(Value::Null);
     let said = body["message"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
     let refused = |words: &str| Failure::Refused(said.clone().unwrap_or_else(|| words.into()));
+    if !(200..=299).contains(&status) {
+        // the number only: what the answer says may name a song or a playlist
+        crate::log::note(&format!("sync: the account answered {status}"));
+    }
     Err(Refusal::of(match status {
         200..=299 if body.is_object() => return Ok((body, date)),
         200..=299 => Failure::Other("The account's answer couldn't be read.".into()),
@@ -251,22 +306,28 @@ const CLOCK_JITTER_MS: i64 = 2000;
 /// here sent to it, but none of the unlikes made for the one before). A refused send still takes in the other
 /// devices' changes first. `Some`: removals are waiting for a [Decision].
 pub fn round(base: &str, token: &str, who: &str, local: &dyn Local) -> Result<Option<Held>, Failure> {
-    round_decided(base, token, who, local, &mut None)
+    round_decided(base, token, who, local, &mut Asking::default())
 }
 
-/// [round] with what was chosen for held removals (taken once used).
-pub fn round_decided(base: &str, token: &str, who: &str, local: &dyn Local, decision: &mut Option<Decision>) -> Result<Option<Held>, Failure> {
+fn not_kept() -> Failure {
+    Failure::Other("The account's changes couldn't be kept here.".into())
+}
+
+/// [round] with what was asked and answered about held removals before.
+pub fn round_decided(base: &str, token: &str, who: &str, local: &dyn Local, asking: &mut Asking) -> Result<Option<Held>, Failure> {
     let auth = format!("Bearer {token}");
     let url = format!("{base}/api/music/library");
     if local.synced_for() != who {
         local.set_rev(0);
         local.set_joined(false);
-        local.clear_gone();
-        local.resend_all();
+        // until both are done it's still the account before, so this is done again next round
+        if !local.clear_gone() || !local.resend_all() {
+            return Err(not_kept());
+        }
         local.set_synced_for(who);
-        *decision = None;
+        (asking.said, asking.asked) = (None, false);
     }
-    let held = pull(&url, &auth, local, decision)?;
+    let held = pull(&url, &auth, who, local, asking)?;
     push(&url, &auth, local)?;
     Ok(held)
 }
@@ -290,14 +351,16 @@ fn page_of(url: &str, auth: &str, since: i64, page: Option<&str>) -> Result<(Val
 }
 
 /// What changed on the account since the last rev seen, page by page, applied here; then that rev kept.
-fn pull(url: &str, auth: &str, local: &dyn Local, decision: &mut Option<Decision>) -> Result<Option<Held>, Failure> {
+fn pull(url: &str, auth: &str, who: &str, local: &dyn Local, asking: &mut Asking) -> Result<Option<Held>, Failure> {
     let mut since = local.rev();
     let mut first = page_of(url, auth, since, None)?;
     if first.0["rev"].as_i64().is_some_and(|r| r < since) {
         // the account knows less than it told before (made again, or put back from a backup): all of it, both ways
         local.set_rev(0);
         local.set_joined(false);
-        local.resend_all();
+        if !local.resend_all() {
+            return Err(not_kept());
+        }
         since = 0;
         first = page_of(url, auth, 0, None)?;
     }
@@ -307,50 +370,45 @@ fn pull(url: &str, auth: &str, local: &dyn Local, decision: &mut Option<Decision
     loop {
         learn_clock(local, date);
         let offset = local.offset();
-        for l in v["likes"].as_array().into_iter().flatten() {
-            let Some(key) = l["key"].as_str() else { continue };
-            got_likes.push(LikeRow {
-                key: key.into(),
-                track: l["track"].to_string(),
-                liked_at_ms: back(l["liked_at_ms"].as_i64().unwrap_or(0), offset),
-                gone_at_ms: l["gone_at_ms"].as_i64().map(|g| back(g, offset)),
-            });
-        }
-        for p in v["playlists"].as_array().into_iter().flatten() {
-            let Some(uid) = p["uid"].as_str() else { continue };
-            let songs = p["songs"].as_array().into_iter().flatten().filter_map(|s| Some((s["key"].as_str()?.to_string(), s["track"].to_string()))).collect();
-            got_lists.push(PlaylistRow {
-                uid: uid.into(),
-                name: p["name"].as_str().unwrap_or("Playlist").into(),
-                songs,
-                changed_at_ms: back(p["changed_at_ms"].as_i64().unwrap_or(0), offset),
-                gone_at_ms: p["gone_at_ms"].as_i64().map(|g| back(g, offset)),
-            });
-        }
+        got_likes.extend(v["likes"].as_array().into_iter().flatten().filter_map(|l| like_of(l, offset)));
+        got_lists.extend(v["playlists"].as_array().into_iter().flatten().filter_map(|p| list_of(p, offset)));
         let Some(next) = v["next"].as_str().filter(|n| !n.is_empty()).map(str::to_string) else { break };
         (v, date) = page_of(url, auth, since, Some(&next))?;
     }
 
-    let gone = local.removals(&got_likes, &got_lists);
+    // a database that can't say what would go stops the round here: nothing applied, asked again later
+    let gone = local.removals(&got_likes, &got_lists).ok_or_else(not_kept)?;
+    let said = asking.said.take();
     let mut held = None;
-    if !local.joined() {
+    if gone.is_empty() {
+        asking.asked = false;
+    } else if !local.joined() {
         // joining never takes anything out: what's here stays, and goes to the account
-        local.keep(&gone);
-    } else if gone.too_many() {
-        match decision.take() {
-            Some(Decision::Remove) => {}
-            Some(Decision::Keep) => local.keep(&gone),
-            None => {
-                got_likes.retain(|l| !gone.likes.iter().any(|g| g.key == l.key));
-                got_lists.retain(|p| !gone.lists.iter().any(|g| g.uid == p.uid));
-                held = Some(Held { songs: gone.likes.len(), lists: gone.lists.len() });
-            }
+        if !local.keep(&gone) {
+            return Err(not_kept());
         }
+        asking.asked = false;
     } else {
-        *decision = None;
+        let set = gone.mark(who);
+        match said {
+            Some((answer, about)) if about == set => {
+                if answer == Decision::Keep && !local.keep(&gone) {
+                    return Err(not_kept());
+                }
+                asking.asked = false;
+            }
+            // too much, or not what was answered about
+            _ if asking.asked || said.is_some() || gone.too_many() => {
+                got_likes.retain(|l| !gone.likes.iter().any(|g| g.key == l.key));
+                got_lists.retain(|p| !gone.lists.iter().chain(gone.cut.iter().map(|c| &c.0)).any(|g| g.uid == p.uid));
+                held = Some(Held { songs: gone.likes.len(), lists: gone.lists.len(), cut: gone.cut.len(), set });
+                asking.asked = true;
+            }
+            _ => {}
+        }
     }
     if (!got_likes.is_empty() || !got_lists.is_empty()) && !local.apply(got_likes, got_lists) {
-        return Err(Failure::Other("The account's changes couldn't be kept here.".into()));
+        return Err(not_kept());
     }
     if held.is_none() {
         // held: the rev waits, so the removals are asked about again
@@ -358,6 +416,37 @@ fn pull(url: &str, auth: &str, local: &dyn Local, decision: &mut Option<Decision
         local.set_joined(true);
     }
     Ok(held)
+}
+
+/// A song's row from the account; None when a field is missing or of another kind (never read as empty).
+fn like_of(l: &Value, offset: i64) -> Option<LikeRow> {
+    Some(LikeRow {
+        key: l["key"].as_str().filter(|k| !k.is_empty())?.into(),
+        track: l["track"].to_string(),
+        liked_at_ms: back(l["liked_at_ms"].as_i64()?, offset),
+        gone_at_ms: time_or_none(&l["gone_at_ms"])?.map(|g| back(g, offset)),
+    })
+}
+
+/// A playlist's row from the account; one that isn't deleted needs its name and its whole song list.
+fn list_of(p: &Value, offset: i64) -> Option<PlaylistRow> {
+    let mut row = PlaylistRow {
+        uid: p["uid"].as_str().filter(|u| !u.is_empty())?.into(),
+        name: p["name"].as_str().unwrap_or_default().into(),
+        songs: Vec::new(),
+        changed_at_ms: back(p["changed_at_ms"].as_i64()?, offset),
+        gone_at_ms: time_or_none(&p["gone_at_ms"])?.map(|g| back(g, offset)),
+    };
+    if !row.is_gone() {
+        p["name"].as_str()?;
+        row.songs = p["songs"].as_array()?.iter().map(|s| Some((s["key"].as_str()?.to_string(), s["track"].to_string()))).collect::<Option<_>>()?;
+    }
+    Some(row)
+}
+
+/// A time that may be absent (null); Some(None) for that, None for something that isn't a time.
+fn time_or_none(v: &Value) -> Option<Option<i64>> {
+    if v.is_null() { Some(None) } else { v.as_i64().map(Some) }
 }
 
 /// A row on its way: what it is here, and as it's sent.
@@ -475,7 +564,7 @@ pub enum SyncState {
 struct Wake {
     dirty_at: Option<Instant>,
     now: bool,
-    decision: Option<Decision>,
+    decision: Option<(Decision, u64)>,
 }
 
 struct Worker {
@@ -515,10 +604,11 @@ pub fn sync_now() {
     }
 }
 
-/// Remove Here Too, or Keep Them.
+/// Remove Here Too, or Keep Them: for the ones being shown.
 pub fn decide(d: Decision) {
+    let SyncState::Held(shown) = state() else { return };
     if let Ok(mut w) = worker().wake.lock() {
-        w.decision = Some(d);
+        w.decision = Some((d, shown.set));
         w.now = true;
         worker().bell.notify_all();
     }
@@ -576,18 +666,18 @@ impl Local for AppLocal {
     fn set_synced_for(&self, who: &str) {
         crate::db::set_sync_account(who)
     }
-    fn resend_all(&self) {
+    fn resend_all(&self) -> bool {
         crate::db::resend_all()
     }
-    fn removals(&self, likes: &[LikeRow], lists: &[PlaylistRow]) -> Removals {
+    fn removals(&self, likes: &[LikeRow], lists: &[PlaylistRow]) -> Option<Removals> {
         crate::db::removals(likes, lists)
     }
-    fn keep(&self, r: &Removals) {
+    fn keep(&self, r: &Removals) -> bool {
         crate::db::keep_removals(r)
     }
-    fn clear_gone(&self) {
-        crate::db::clear_gone();
+    fn clear_gone(&self) -> bool {
         crate::db::set_sync_at_ms(0);
+        crate::db::clear_gone()
     }
     fn joined(&self) -> bool {
         crate::db::sync_joined()
@@ -608,7 +698,7 @@ pub fn start(apply: Box<dyn Fn(Vec<LikeRow>, Vec<PlaylistRow>) -> bool + Send>) 
     let local = AppLocal { apply };
     let _ = std::thread::Builder::new().name("radiance-sync".into()).spawn(move || {
         let mut wait = Duration::ZERO;
-        let mut decision = None;
+        let mut asking = Asking::default();
         loop {
             {
                 let w = worker();
@@ -623,10 +713,11 @@ pub fn start(apply: Box<dyn Fn(Vec<LikeRow>, Vec<PlaylistRow>) -> bool + Send>) 
                     let step = g.dirty_at.map(|d| SETTLE.saturating_sub(d.elapsed())).unwrap_or(left).min(left).max(Duration::from_millis(50));
                     g = w.bell.wait_timeout(g, step).unwrap_or_else(|e| e.into_inner()).0;
                 }
-                decision = g.decision.or(decision);
+                asking.said = g.decision.or(asking.said);
                 *g = Wake::default();
             }
             let Some(account) = feedback::signed_in() else {
+                asking.for_sign_in("");
                 if state() != SyncState::Ended {
                     set_state(SyncState::SignedOut);
                 }
@@ -634,15 +725,17 @@ pub fn start(apply: Box<dyn Fn(Vec<LikeRow>, Vec<PlaylistRow>) -> bool + Send>) 
                 continue;
             };
             if !feedback::sync_on() {
+                asking.for_sign_in("");
                 set_state(SyncState::Off);
                 wait = EVERY;
                 continue;
             }
+            asking.for_sign_in(&account.token);
             if !matches!(state(), SyncState::Held(_)) {
                 set_state(SyncState::Syncing);
             }
             let who = if account.email.is_empty() { account.name.clone() } else { account.email.to_lowercase() };
-            wait = match round_decided(&feedback::base(), &account.token, &who, &local, &mut decision) {
+            wait = match round_decided(&feedback::base(), &account.token, &who, &local, &mut asking) {
                 Ok(held) => {
                     match held {
                         Some(h) => set_state(SyncState::Held(h)),
@@ -671,8 +764,9 @@ pub fn start(apply: Box<dyn Fn(Vec<LikeRow>, Vec<PlaylistRow>) -> bool + Send>) 
                     set_state(SyncState::Problem(SLOW_DOWN.into()));
                     Duration::from_secs(s.max(5))
                 }
-                Err(Failure::Refused(m)) | Err(Failure::Other(m)) | Err(Failure::SignInStopped(m)) => {
-                    crate::log::note(&format!("sync: {m}"));
+                Err(f @ (Failure::Refused(_) | Failure::Other(_) | Failure::SignInStopped(_))) => {
+                    crate::log::note(log_line(&f));
+                    let (Failure::Refused(m) | Failure::Other(m) | Failure::SignInStopped(m)) = f else { unreachable!() };
                     set_state(SyncState::Problem(m));
                     EVERY
                 }
@@ -683,6 +777,15 @@ pub fn start(apply: Box<dyn Fn(Vec<LikeRow>, Vec<PlaylistRow>) -> bool + Send>) 
             };
         }
     });
+}
+
+/// What goes in the app's log (and so in Report a Problem) about a round that didn't go through: fixed words, never
+/// the screen's message, which may name a playlist.
+pub fn log_line(f: &Failure) -> &'static str {
+    match f {
+        Failure::Refused(_) => "sync: the account didn't take some changes",
+        _ => "sync: a round didn't finish",
+    }
 }
 
 // ------------------------------------------------------------------ its words (the GTK app's Account, the beta's Settings)
@@ -696,12 +799,17 @@ const SLOW_DOWN: &str = "Radiance's server is busy. Syncing goes on by itself in
 /// "12 Liked Songs and 1 playlist were removed on another device."
 pub fn held_words(h: Held) -> String {
     let many = |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
-    let what = match (h.songs, h.lists) {
-        (s, 0) => many(s, "liked song", "liked songs"),
-        (0, l) => many(l, "playlist", "playlists"),
-        (s, l) => format!("{} and {}", many(s, "liked song", "liked songs"), many(l, "playlist", "playlists")),
-    };
-    format!("{what} removed on another device. Nothing is removed here until you choose.")
+    let mut gone = Vec::new();
+    if h.songs > 0 {
+        gone.push(many(h.songs, "liked song", "liked songs"));
+    }
+    if h.lists > 0 {
+        gone.push(many(h.lists, "playlist", "playlists"));
+    }
+    if h.cut > 0 {
+        gone.push(format!("most songs in {}", many(h.cut, "playlist", "playlists")));
+    }
+    format!("{} removed on another device. Nothing is removed here until you choose.", gone.join(" and "))
 }
 
 /// "Synced just now" / "Synced 2 min ago" / "Synced 3 h ago" / "Synced 2 days ago".

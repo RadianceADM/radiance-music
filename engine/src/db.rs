@@ -16,7 +16,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::track::Track;
-use crate::sync::Removals;
+use crate::sync::{big, Removals, MOST_SONGS_GONE};
 use radiance_core::library_sync::{merge_like, merge_playlist, LikeRow, PlaylistRow};
 
 static DB: Mutex<Option<Connection>> = Mutex::new(None);
@@ -472,13 +472,15 @@ fn add_to_playlist_in(c: &Connection, id: i64, t: &Track) -> rusqlite::Result<bo
     Ok(n > 0)
 }
 
+fn remove_from_playlist_in(c: &Connection, id: i64, key: &str) -> rusqlite::Result<()> {
+    if c.execute("DELETE FROM playlist_songs WHERE playlist = ?1 AND key = ?2", params![id, key])? > 0 {
+        touch_playlist(c, id)?;
+    }
+    Ok(())
+}
+
 pub fn remove_from_playlist(id: i64, key: &str) {
-    write(|c| {
-        if c.execute("DELETE FROM playlist_songs WHERE playlist = ?1 AND key = ?2", params![id, key])? > 0 {
-            touch_playlist(c, id)?;
-        }
-        Ok(())
-    });
+    write(|c| remove_from_playlist_in(c, id, key));
 }
 
 // ------------------------------------------------------------------ syncing with the account (#1757)
@@ -569,8 +571,9 @@ fn resend_all_in(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch("UPDATE liked SET sent = 0; UPDATE liked_gone SET sent = 0; UPDATE playlists SET sent = 0; UPDATE playlists_gone SET sent = 0;")
 }
 
-pub fn resend_all() {
-    write(resend_all_in);
+/// False: the database couldn't.
+pub fn resend_all() -> bool {
+    shot() || with(resend_all_in).is_some()
 }
 
 /// The rows the account has kept: sent, unless changed here again since they were read.
@@ -728,6 +731,22 @@ fn removals_in(c: &Connection, likes: &[LikeRow], lists: &[PlaylistRow]) -> rusq
             out.lists.push(p.clone());
         }
     }
+    // a playlist that stays, but whose newer song list from the account would take much of it out
+    for p in lists.iter().filter(|p| !p.is_gone()) {
+        let here: Option<(i64, i64)> = c.query_row("SELECT id, COALESCE(changed_at, 0) FROM playlists WHERE uid = ?1", params![p.uid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        let Some((id, at)) = here else { continue };
+        if p.changed_at_ms <= at {
+            continue;
+        }
+        let mine: Vec<String> = songs_of(c, id)?.into_iter().map(|s| s.0).collect();
+        let theirs: std::collections::HashSet<&str> = p.songs.iter().filter(|(k, t)| mine.contains(k) || remote_track(k, t).is_some()).map(|s| s.0.as_str()).collect();
+        let lost: Vec<String> = mine.iter().filter(|k| !theirs.contains(k.as_str())).cloned().collect();
+        let big_cut = big(lost.len(), mine.len(), MOST_SONGS_GONE);
+        if big_cut || (!mine.is_empty() && theirs.is_empty()) {
+            out.big_cut |= big_cut;
+            out.cut.push((p.clone(), lost));
+        }
+    }
     Ok(out)
 }
 
@@ -737,8 +756,8 @@ fn keep_removals_in(c: &Connection, r: &Removals) -> rusqlite::Result<()> {
     for l in &r.likes {
         tx.execute("UPDATE liked SET liked_at = ?2, sent = 0 WHERE key = ?1", params![l.key, now_ms().max(l.gone_at_ms.unwrap_or(0) + 1)])?;
     }
-    for p in &r.lists {
-        tx.execute("UPDATE playlists SET changed_at = ?2, sent = 0 WHERE uid = ?1", params![p.uid, now_ms().max(p.gone_at_ms.unwrap_or(0) + 1)])?;
+    for p in r.lists.iter().chain(r.cut.iter().map(|c| &c.0)) {
+        tx.execute("UPDATE playlists SET changed_at = ?2, sent = 0 WHERE uid = ?1", params![p.uid, now_ms().max(p.gone_at_ms.unwrap_or(0) + 1).max(p.changed_at_ms + 1)])?;
     }
     tx.commit()
 }
@@ -747,16 +766,17 @@ fn clear_gone_in(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch("DELETE FROM liked_gone; DELETE FROM playlists_gone;")
 }
 
-pub fn removals(likes: &[LikeRow], lists: &[PlaylistRow]) -> Removals {
-    with(|c| removals_in(c, likes, lists)).unwrap_or_default()
+/// None: the database couldn't say (never "nothing would go").
+pub fn removals(likes: &[LikeRow], lists: &[PlaylistRow]) -> Option<Removals> {
+    with(|c| removals_in(c, likes, lists))
 }
 
-pub fn keep_removals(r: &Removals) {
-    write(|c| keep_removals_in(c, r));
+pub fn keep_removals(r: &Removals) -> bool {
+    shot() || with(|c| keep_removals_in(c, r)).is_some()
 }
 
-pub fn clear_gone() {
-    write(clear_gone_in);
+pub fn clear_gone() -> bool {
+    shot() || with(clear_gone_in).is_some()
 }
 
 pub fn sync_joined() -> bool {
@@ -1004,6 +1024,9 @@ impl Store {
     }
     pub fn add_to_playlist(&self, id: i64, t: &Track) -> bool {
         add_to_playlist_in(&self.0, id, t).expect("add")
+    }
+    pub fn remove_from_playlist(&self, id: i64, key: &str) {
+        remove_from_playlist_in(&self.0, id, key).expect("remove");
     }
     pub fn delete_playlist(&self, id: i64) {
         delete_playlist_in(&self.0, id).expect("delete");

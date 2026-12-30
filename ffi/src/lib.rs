@@ -2528,7 +2528,7 @@ mod tests {
         let wrong = view(who(), SyncState::Problem("Too big.".into()), true, None);
         assert!(wrong.problem);
         assert_eq!(wrong.line, "Too big.");
-        let held = view(who(), SyncState::Held(Held { songs: 30, lists: 0 }), true, None);
+        let held = view(who(), SyncState::Held(Held { songs: 30, lists: 0, cut: 0, set: 0 }), true, None);
         assert!(held.held && held.line.starts_with("30 liked songs removed"), "{}", held.line);
         // signed in for ratings only
         assert!(!view(who(), SyncState::Synced { at_ms: now }, false, None).sync_on);

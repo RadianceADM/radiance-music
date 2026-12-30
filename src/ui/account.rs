@@ -40,7 +40,7 @@ fn shot_shown() -> Option<Shown> {
         "off" => of(who, SyncState::Off),
         "waiting" => of(who, SyncState::Waiting),
         "problem" => of(who, SyncState::Problem("Your library is bigger than your account keeps.".into())),
-        "held" => of(who, SyncState::Held(Held { songs: 42, lists: 1 })),
+        "held" => of(who, SyncState::Held(Held { songs: 42, lists: 1, cut: 0, set: 0 })),
         _ => of(who, SyncState::Synced { at_ms: now_ms() - 120_000 }),
     })
 }
