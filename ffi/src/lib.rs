@@ -1724,6 +1724,10 @@ pub struct AccountView {
     pub line: String,
     pub problem: bool,
     pub syncing: bool,
+    /// Syncing is turned on here (off: signed in for ratings).
+    pub sync_on: bool,
+    /// Songs or playlists removed elsewhere wait for Keep Them or Remove Here Too.
+    pub held: bool,
     /// Signing in: what it's doing ("Finish signing in with Google in your browser…"), or nothing.
     pub busy: String,
     /// The browser's sign-in address: the app opens it (once).
@@ -1731,20 +1735,33 @@ pub struct AccountView {
 }
 
 /// The Account view for who's signed in and the sync's state.
-pub fn account_view(account: Option<(String, String)>, state: &radiance_engine::sync::SyncState, busy: String, sign_in_url: Option<String>, now_ms: i64) -> AccountView {
-    use radiance_engine::sync::{state_words, SyncState, SIGNED_OUT};
+pub fn account_view(account: Option<(String, String)>, state: &radiance_engine::sync::SyncState, on: bool, last: Option<i64>, busy: String, sign_in_url: Option<String>, now_ms: i64) -> AccountView {
+    use radiance_engine::sync::{line_words, SyncState, ENDED, SIGNED_OUT};
     match account {
-        None => AccountView { signed_in: false, name: String::new(), email: String::new(), line: SIGNED_OUT.into(), problem: false, syncing: false, busy, sign_in_url },
-        Some((name, email)) => AccountView {
-            signed_in: true,
-            name: if name.is_empty() { email.clone() } else { name },
-            email,
-            line: state_words(if *state == SyncState::SignedOut { &SyncState::Syncing } else { state }, now_ms),
-            problem: matches!(state, SyncState::Problem(_)),
-            syncing: *state == SyncState::Syncing,
-            busy,
-            sign_in_url,
-        },
+        None => {
+            let line = if *state == SyncState::Ended { ENDED } else { SIGNED_OUT };
+            AccountView { signed_in: false, name: String::new(), email: String::new(), line: line.into(), problem: false, syncing: false, sync_on: false, held: false, busy, sign_in_url }
+        }
+        Some((name, email)) => {
+            // before the worker has caught up with a sign-in or Turn On Sync, it says it's syncing
+            let state = match state {
+                _ if !on => SyncState::Off,
+                SyncState::SignedOut | SyncState::Off | SyncState::Ended => SyncState::Syncing,
+                other => other.clone(),
+            };
+            AccountView {
+                signed_in: true,
+                name: if name.is_empty() { email.clone() } else { name },
+                email,
+                line: line_words(&state, last, now_ms),
+                problem: matches!(state, SyncState::Problem(_) | SyncState::Held(_)),
+                syncing: state == SyncState::Syncing,
+                sync_on: on,
+                held: matches!(state, SyncState::Held(_)),
+                busy,
+                sign_in_url,
+            }
+        }
     }
 }
 
@@ -1925,7 +1942,7 @@ impl MusicEngine {
     pub fn account(&self) -> AccountView {
         let r = self.inner.rating();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-        account_view(r.account, &radiance_engine::sync::state(), r.busy, r.sign_in_url, now)
+        account_view(r.account, &radiance_engine::sync::state(), radiance_engine::feedback::sync_on(), radiance_engine::sync::last_synced(), r.busy, r.sign_in_url, now)
     }
     /// Who's signed in, read again (Account shown).
     pub fn account_check(&self) {
@@ -1936,6 +1953,12 @@ impl MusicEngine {
     }
     pub fn sync_now(&self) {
         self.inner.sync_now();
+    }
+    pub fn sync_turn_on(&self) {
+        self.inner.sync_turn_on();
+    }
+    pub fn sync_decide(&self, remove: bool) {
+        self.inner.sync_decide(remove);
     }
 
     pub fn storage(&self) -> StorageView {
@@ -2487,30 +2510,35 @@ pub fn help_words() -> HelpWords {
 mod tests {
     #[test]
     fn sync_state_view_maps_every_state() {
-        use radiance_engine::sync::{SyncState, SIGNED_OUT};
+        use radiance_engine::sync::{Held, SyncState, ENDED, SIGNED_OUT};
         let who = || Some(("Juan".to_string(), "juan@example.com".to_string()));
         let now = 10_000_000_000;
-        let out = account_view(None, &SyncState::SignedOut, String::new(), None, now);
+        let view = |a, s: SyncState, on, last| account_view(a, &s, on, last, String::new(), None, now);
+        let out = view(None, SyncState::SignedOut, false, None);
         assert!(!out.signed_in);
         assert_eq!(out.line, SIGNED_OUT);
-        let synced = account_view(who(), &SyncState::Synced { at_ms: now - 120_000 }, String::new(), None, now);
-        assert!(synced.signed_in && !synced.problem && !synced.syncing);
+        assert_eq!(view(None, SyncState::Ended, false, None).line, ENDED);
+        let synced = view(who(), SyncState::Synced { at_ms: now - 120_000 }, true, None);
+        assert!(synced.signed_in && synced.sync_on && !synced.problem && !synced.syncing);
         assert_eq!(synced.line, "Synced 2 min ago");
         assert_eq!(synced.name, "Juan");
-        let waiting = account_view(who(), &SyncState::Waiting, String::new(), None, now);
-        assert!(waiting.line.starts_with("Waiting for internet"));
-        let busy = account_view(who(), &SyncState::Syncing, String::new(), None, now);
-        assert!(busy.syncing);
-        let wrong = account_view(who(), &SyncState::Problem("Too big.".into()), String::new(), None, now);
+        let waiting = view(who(), SyncState::Waiting, true, Some(now - 3_600_000));
+        assert!(waiting.line.starts_with("Waiting for internet") && waiting.line.ends_with("Last synced 1 h ago."), "{}", waiting.line);
+        assert!(view(who(), SyncState::Syncing, true, None).syncing);
+        let wrong = view(who(), SyncState::Problem("Too big.".into()), true, None);
         assert!(wrong.problem);
         assert_eq!(wrong.line, "Too big.");
+        let held = view(who(), SyncState::Held(Held { songs: 30, lists: 0 }), true, None);
+        assert!(held.held && held.line.starts_with("30 liked songs removed"), "{}", held.line);
+        // signed in for ratings only
+        assert!(!view(who(), SyncState::Synced { at_ms: now }, false, None).sync_on);
         // just signed in, before the first round: it says it's syncing, not "sign in"
-        assert_eq!(account_view(who(), &SyncState::SignedOut, String::new(), None, now).line, "Syncing…");
+        assert_eq!(view(who(), SyncState::SignedOut, true, None).line, "Syncing…");
         // signing in: the browser's address goes through
-        let signing = account_view(None, &SyncState::SignedOut, "Finish signing in…".into(), Some("https://x".into()), now);
+        let signing = account_view(None, &SyncState::SignedOut, false, None, "Finish signing in…".into(), Some("https://x".into()), now);
         assert_eq!(signing.sign_in_url.as_deref(), Some("https://x"));
         // a name-less account shows its email
-        assert_eq!(account_view(Some((String::new(), "e@x.com".into())), &SyncState::Waiting, String::new(), None, now).name, "e@x.com");
+        assert_eq!(view(Some((String::new(), "e@x.com".into())), SyncState::Waiting, true, None).name, "e@x.com");
     }
 
 

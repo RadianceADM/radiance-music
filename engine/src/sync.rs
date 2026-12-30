@@ -2,7 +2,8 @@
 //! the changes made here (in batches under 1 MB), then asks admin.radianceph.com for what changed after the last
 //! rev it saw (page by page), and applies that here the way a change here is applied. Times go out in the server's
 //! time (this device's clock + the offset learned from the server's `Date`) and come back into this device's.
-//! A song's file path never leaves the device.
+//! A song's file path never leaves the device, and a round never takes out many songs or playlists at once
+//! without being told to ([Held]).
 //!
 //! SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -32,12 +33,80 @@ pub trait Local {
     fn set_synced_for(&self, who: &str);
     /// Everything here to be sent again.
     fn resend_all(&self);
+    /// What of `likes` and `lists` (from the account) would take a song or a playlist out of this device.
+    fn removals(&self, likes: &[LikeRow], lists: &[PlaylistRow]) -> Removals;
+    /// Those stay here: each gets a change later than the account's, to be sent.
+    fn keep(&self, r: &Removals);
+    /// Forgets the unlikes and deletes made here (another account mustn't hear of them).
+    fn clear_gone(&self);
+    /// Whether this account's lists have come in here once.
+    fn joined(&self) -> bool;
+    fn set_joined(&self, joined: bool);
+}
+
+/// The songs and playlists the account's rows would take out, and how many there are here.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Removals {
+    pub likes: Vec<LikeRow>,
+    pub lists: Vec<PlaylistRow>,
+    pub liked: usize,
+    pub playlists: usize,
+}
+
+impl Removals {
+    /// Too much to do without being asked: an empty or broken answer, or a big clean-up elsewhere.
+    pub fn too_many(&self) -> bool {
+        let big = |gone: usize, here: usize, most: usize| gone > most || (gone >= 5 && gone * 2 >= here);
+        big(self.likes.len(), self.liked, 25) || big(self.lists.len(), self.playlists, 10)
+    }
+}
+
+/// Removals from the account left waiting for the person to choose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub songs: usize,
+    pub lists: usize,
+}
+
+/// What to do with held removals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// Take them out here too.
+    Remove,
+    /// Keep them here and put them back on the account.
+    Keep,
 }
 
 /// The most a song's details take on the wire (the admin refuses more).
 pub const MOST_TRACK: usize = 2048;
 /// A POST stays under the admin's 1 MB.
 const MOST_BATCH: usize = 900 * 1024;
+/// The admin's 1 MB a request, less a little for what's around the rows: a playlist longer than this can't be sent.
+const MOST_BODY: usize = 1_000_000;
+const MOST_LIKES_A_POST: usize = 500;
+const MOST_LISTS_A_POST: usize = 20;
+/// How long a page may be waited for when the admin says to slow down, and how often.
+const PAGE_WAIT: u64 = 61;
+const PAGE_TRIES: u32 = 30;
+
+/// A value's length as the admin measures it: PHP's json_encode writes a slash as `\/` and anything beyond ASCII as
+/// `\uXXXX`, and Laravel has turned empty strings into null by then.
+pub fn php_len(v: &Value) -> usize {
+    fn empties(v: &Value) -> usize {
+        match v {
+            Value::String(s) if s.trim().is_empty() => 2,
+            Value::Array(a) => a.iter().map(empties).sum(),
+            Value::Object(o) => o.values().map(empties).sum(),
+            _ => 0,
+        }
+    }
+    v.to_string().chars().map(|c| match c {
+        '/' => 2,
+        c if c.is_ascii() => 1,
+        c => 6 * c.len_utf16(),
+    }).sum::<usize>()
+        + empties(v)
+}
 
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -56,13 +125,13 @@ pub fn wire_track(text: &str, server: Option<(String, String)>) -> Value {
     if let Some((id, name)) = server {
         o.insert("server".into(), json!({"id": id, "name": name}));
     }
-    let size = |o: &Map<String, Value>| Value::Object(o.clone()).to_string().len();
+    let size = |o: &Map<String, Value>| php_len(&Value::Object(o.clone()));
     for drop in ["art", "genres"] {
         if size(o) > MOST_TRACK {
             o.remove(drop);
         }
     }
-    for (field, most) in [("album", 100), ("artist", 300), ("title", 300)] {
+    for (field, most) in [("album", 100), ("artist", 100), ("title", 100), ("format", 20)] {
         if size(o) > MOST_TRACK {
             if let Some(s) = o.get(field).and_then(Value::as_str) {
                 let cut: String = s.chars().take(most).collect();
@@ -123,34 +192,54 @@ fn list_json(p: &PlaylistRow, offset: i64, local: &dyn Local) -> Value {
     json!({"uid": p.uid, "name": name, "songs": songs, "changed_at_ms": out(p.changed_at_ms, offset), "gone_at_ms": p.gone_at_ms.map(|g| out(g, offset))})
 }
 
-/// The answer's JSON and the server's clock, or what went wrong.
-fn exchange(resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(Value, Option<i64>), Failure> {
-    let mut resp = resp.map_err(|_| Failure::Offline)?;
+/// The answer's JSON and the server's clock, or what went wrong (with the fields a 422 named).
+fn exchange(resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(Value, Option<i64>), Refusal> {
+    let mut resp = resp.map_err(|_| Refusal::of(Failure::Offline))?;
     let status = resp.status().as_u16();
     let date = resp.headers().get("date").and_then(|v| v.to_str().ok()).and_then(http_date_ms);
     let retry = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
     let body: Value = resp.body_mut().with_config().limit(64 << 20).read_json().unwrap_or(Value::Null);
     let said = body["message"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
-    match status {
-        200..=299 if body.is_object() => Ok((body, date)),
-        200..=299 => Err(Failure::Other("The account's answer couldn't be read.".into())),
-        401 => Err(Failure::SignInAgain),
-        400 | 413 | 422 => Err(Failure::Refused(said.unwrap_or_else(|| "The account didn't take these changes.".into()))),
-        429 => Err(Failure::TooMany(retry.unwrap_or(60))),
-        503 => Err(Failure::Unavailable),
-        _ => Err(Failure::Other(format!("The account answered {status}."))),
+    let refused = |words: &str| Failure::Refused(said.clone().unwrap_or_else(|| words.into()));
+    Err(Refusal::of(match status {
+        200..=299 if body.is_object() => return Ok((body, date)),
+        200..=299 => Failure::Other("The account's answer couldn't be read.".into()),
+        401 => Failure::SignInAgain,
+        413 => refused("Your library is bigger than your account keeps."),
+        422 => {
+            let fields = body["errors"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+            return Err(Refusal { why: refused("The account didn't take these changes."), check: true, fields });
+        }
+        429 => Failure::TooMany(retry.unwrap_or(60)),
+        500..=599 => Failure::Unavailable,
+        _ => Failure::Other(format!("The account answered {status}.")),
+    }))
+}
+
+struct Refusal {
+    why: Failure,
+    /// A 422: some row was wrong.
+    check: bool,
+    fields: Vec<String>,
+}
+
+impl Refusal {
+    fn of(why: Failure) -> Refusal {
+        Refusal { why, check: false, fields: Vec::new() }
     }
 }
 
-/// The server's clock, from its `Date` (whole seconds, plus the trip): kept unless it moved by more than 2 s, so a
-/// time sent and read back is the same time (a jittery offset would move it, and could reorder a like and an
-/// unlike made close together).
+/// The server's clock, from its `Date` (whole seconds, so half a second on): within 2 s of this device's it counts
+/// as the same, and it's kept unless it moved by more than that, so a time sent and read back is the same time.
 fn learn_clock(local: &dyn Local, date: Option<i64>) {
     if let Some(server) = date {
-        let seen = server - now_ms();
+        let mut seen = server + 500 - now_ms();
+        if seen.abs() <= CLOCK_JITTER_MS {
+            seen = 1; // 0 means "not heard yet"
+        }
         let kept = local.offset();
         if kept == 0 || (seen - kept).abs() > CLOCK_JITTER_MS {
-            local.set_offset(if seen == 0 { 1 } else { seen });
+            local.set_offset(seen);
         }
     }
 }
@@ -159,31 +248,63 @@ const CLOCK_JITTER_MS: i64 = 2000;
 
 /// One round: take in what changed elsewhere (which also tells the server's clock), then send what changed here.
 /// `who` is the signed-in account: a different one than last time starts over (everything asked for, everything
-/// here sent to it). A refused send still takes in the other devices' changes first.
-pub fn round(base: &str, token: &str, who: &str, local: &dyn Local) -> Result<(), Failure> {
+/// here sent to it, but none of the unlikes made for the one before). A refused send still takes in the other
+/// devices' changes first. `Some`: removals are waiting for a [Decision].
+pub fn round(base: &str, token: &str, who: &str, local: &dyn Local) -> Result<Option<Held>, Failure> {
+    round_decided(base, token, who, local, &mut None)
+}
+
+/// [round] with what was chosen for held removals (taken once used).
+pub fn round_decided(base: &str, token: &str, who: &str, local: &dyn Local, decision: &mut Option<Decision>) -> Result<Option<Held>, Failure> {
     let auth = format!("Bearer {token}");
     let url = format!("{base}/api/music/library");
     if local.synced_for() != who {
         local.set_rev(0);
+        local.set_joined(false);
+        local.clear_gone();
         local.resend_all();
         local.set_synced_for(who);
+        *decision = None;
     }
-    pull(&url, &auth, local)?;
-    push(&url, &auth, local)
+    let held = pull(&url, &auth, local, decision)?;
+    push(&url, &auth, local)?;
+    Ok(held)
+}
+
+fn page_of(url: &str, auth: &str, since: i64, page: Option<&str>) -> Result<(Value, Option<i64>), Failure> {
+    let mut ask = format!("{url}?since={since}");
+    if let Some(p) = page {
+        ask += &format!("&page={p}");
+    }
+    let mut tries = 0;
+    loop {
+        match exchange(feedback::agent().get(&ask).header("Authorization", auth).call()) {
+            // a big library's pages: waited for, so it isn't started again from the first
+            Err(Refusal { why: Failure::TooMany(s), .. }) if page.is_some() && tries < PAGE_TRIES => {
+                tries += 1;
+                std::thread::sleep(Duration::from_secs(s.clamp(1, PAGE_WAIT)));
+            }
+            other => return other.map_err(|r| r.why),
+        }
+    }
 }
 
 /// What changed on the account since the last rev seen, page by page, applied here; then that rev kept.
-fn pull(url: &str, auth: &str, local: &dyn Local) -> Result<(), Failure> {
-    let agent = feedback::agent();
-    let since = local.rev();
+fn pull(url: &str, auth: &str, local: &dyn Local, decision: &mut Option<Decision>) -> Result<Option<Held>, Failure> {
+    let mut since = local.rev();
+    let mut first = page_of(url, auth, since, None)?;
+    if first.0["rev"].as_i64().is_some_and(|r| r < since) {
+        // the account knows less than it told before (made again, or put back from a backup): all of it, both ways
+        local.set_rev(0);
+        local.set_joined(false);
+        local.resend_all();
+        since = 0;
+        first = page_of(url, auth, 0, None)?;
+    }
+    let rev = first.0["rev"].as_i64().unwrap_or(since);
     let (mut got_likes, mut got_lists) = (Vec::new(), Vec::new());
-    let mut page: Option<String> = None;
-    let rev = loop {
-        let mut ask = format!("{url}?since={since}");
-        if let Some(p) = &page {
-            ask += &format!("&page={p}");
-        }
-        let (v, date) = exchange(agent.get(&ask).header("Authorization", auth).call())?;
+    let (mut v, mut date) = first;
+    loop {
         learn_clock(local, date);
         let offset = local.offset();
         for l in v["likes"].as_array().into_iter().flatten() {
@@ -206,50 +327,129 @@ fn pull(url: &str, auth: &str, local: &dyn Local) -> Result<(), Failure> {
                 gone_at_ms: p["gone_at_ms"].as_i64().map(|g| back(g, offset)),
             });
         }
-        match v["next"].as_str() {
-            Some(n) if !n.is_empty() => page = Some(n.to_string()),
-            _ => break v["rev"].as_i64().unwrap_or(since),
+        let Some(next) = v["next"].as_str().filter(|n| !n.is_empty()).map(str::to_string) else { break };
+        (v, date) = page_of(url, auth, since, Some(&next))?;
+    }
+
+    let gone = local.removals(&got_likes, &got_lists);
+    let mut held = None;
+    if !local.joined() {
+        // joining never takes anything out: what's here stays, and goes to the account
+        local.keep(&gone);
+    } else if gone.too_many() {
+        match decision.take() {
+            Some(Decision::Remove) => {}
+            Some(Decision::Keep) => local.keep(&gone),
+            None => {
+                got_likes.retain(|l| !gone.likes.iter().any(|g| g.key == l.key));
+                got_lists.retain(|p| !gone.lists.iter().any(|g| g.uid == p.uid));
+                held = Some(Held { songs: gone.likes.len(), lists: gone.lists.len() });
+            }
         }
-    };
+    } else {
+        *decision = None;
+    }
     if (!got_likes.is_empty() || !got_lists.is_empty()) && !local.apply(got_likes, got_lists) {
         return Err(Failure::Other("The account's changes couldn't be kept here.".into()));
     }
-    local.set_rev(rev);
-    Ok(())
+    if held.is_none() {
+        // held: the rev waits, so the removals are asked about again
+        local.set_rev(rev);
+        local.set_joined(true);
+    }
+    Ok(held)
 }
 
-/// The changes made here, in the server's time, in batches under 1 MB; marked sent once all went.
+/// A row on its way: what it is here, and as it's sent.
+type Outgoing<T> = (T, Value);
+
+/// The changes made here, in the server's time: the unlikes and deletes first (they make room), likes and playlists
+/// in requests of their own, each marked sent as soon as the account takes it. A row the account won't take is left
+/// out and the rest go on; what was left out is said at the end.
 fn push(url: &str, auth: &str, local: &dyn Local) -> Result<(), Failure> {
-    let (likes, lists) = local.unsent();
+    let (mut likes, mut lists) = local.unsent();
     if likes.is_empty() && lists.is_empty() {
         return Ok(());
     }
+    likes.sort_by_key(LikeRow::is_liked);
+    lists.sort_by_key(|p| !p.is_gone());
     let offset = local.offset();
-    let mut batches: Vec<(Vec<Value>, Vec<Value>)> = vec![(Vec::new(), Vec::new())];
-    let mut size = 0;
-    let mut add = |v: Value, is_like: bool| {
-        let n = v.to_string().len();
-        if size + n > MOST_BATCH && batches.last().is_some_and(|b| !b.0.is_empty() || !b.1.is_empty()) {
-            batches.push((Vec::new(), Vec::new()));
-            size = 0;
+    let mut problem = None;
+    let likes: Vec<Outgoing<LikeRow>> = likes.into_iter().map(|l| { let v = like_json(&l, offset, local); (l, v) }).collect();
+    let mut fits: Vec<Outgoing<PlaylistRow>> = Vec::new();
+    for p in lists {
+        let v = list_json(&p, offset, local);
+        if v.to_string().len() > MOST_BODY {
+            problem = Some(format!("“{}” is too long to keep on your account. It stays on this computer.", p.name));
+        } else {
+            fits.push((p, v));
         }
-        size += n;
-        let b = batches.last_mut().expect("a batch");
-        if is_like { b.0.push(v) } else { b.1.push(v) }
-    };
-    for l in &likes {
-        add(like_json(l, offset, local), true);
-    }
-    for p in &lists {
-        add(list_json(p, offset, local), false);
     }
     let agent = feedback::agent();
-    for (l, p) in batches {
-        let (_, date) = exchange(agent.post(url).header("Authorization", auth).send_json(json!({"likes": l, "playlists": p})))?;
-        learn_clock(local, date);
+    for batch in batches(&likes, MOST_LIKES_A_POST) {
+        send(agent, url, auth, local, "likes", batch, &|sent| local.mark_sent(&sent, &[]), &mut problem)?;
     }
-    local.mark_sent(&likes, &lists);
-    Ok(())
+    for batch in batches(&fits, MOST_LISTS_A_POST) {
+        send(agent, url, auth, local, "playlists", batch, &|sent| local.mark_sent(&[], &sent), &mut problem)?;
+    }
+    match problem {
+        Some(why) => Err(Failure::Refused(why)),
+        None => Ok(()),
+    }
+}
+
+/// `rows` in requests of at most `most` rows and about 900 KB.
+fn batches<T>(rows: &[Outgoing<T>], most: usize) -> Vec<&[Outgoing<T>]> {
+    let mut out = Vec::new();
+    let (mut from, mut size) = (0, 0);
+    for (i, (_, v)) in rows.iter().enumerate() {
+        let n = v.to_string().len() + 1;
+        if i > from && (i - from >= most || size + n > MOST_BATCH) {
+            out.push(&rows[from..i]);
+            (from, size) = (i, 0);
+        }
+        size += n;
+    }
+    if from < rows.len() {
+        out.push(&rows[from..]);
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send<T: Clone>(agent: &ureq::Agent, url: &str, auth: &str, local: &dyn Local, kind: &str, rows: &[Outgoing<T>], sent: &dyn Fn(Vec<T>), problem: &mut Option<String>) -> Result<(), Failure> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut body = json!({"likes": [], "playlists": []});
+    body[kind] = Value::Array(rows.iter().map(|r| r.1.clone()).collect());
+    match exchange(agent.post(url).header("Authorization", auth).send_json(body)) {
+        Ok((_, date)) => {
+            learn_clock(local, date);
+            sent(rows.iter().map(|r| r.0.clone()).collect());
+            Ok(())
+        }
+        Err(Refusal { why: Failure::Refused(why), check: false, .. }) => {
+            *problem = Some(why);
+            Ok(())
+        }
+        Err(Refusal { why: Failure::Refused(why), fields, .. }) => {
+            // which rows: "likes.12.key"
+            let bad: std::collections::HashSet<usize> = fields.iter().filter_map(|f| f.strip_prefix(kind)?.strip_prefix('.')?.split('.').next()?.parse().ok()).filter(|i| *i < rows.len()).collect();
+            *problem = Some(format!("Some songs or playlists couldn't be kept on your account ({why}). They stay on this computer."));
+            if rows.len() == 1 {
+                Ok(())
+            } else if bad.is_empty() {
+                let (a, b) = rows.split_at(rows.len() / 2);
+                send(agent, url, auth, local, kind, a, sent, problem)?;
+                send(agent, url, auth, local, kind, b, sent, problem)
+            } else {
+                let rest: Vec<Outgoing<T>> = rows.iter().enumerate().filter(|(i, _)| !bad.contains(i)).map(|(_, r)| r.clone()).collect();
+                send(agent, url, auth, local, kind, &rest, sent, problem)
+            }
+        }
+        Err(r) => Err(r.why),
+    }
 }
 
 // ------------------------------------------------------------------ the app's worker
@@ -258,10 +458,16 @@ fn push(url: &str, auth: &str, local: &dyn Local) -> Result<(), Failure> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SyncState {
     SignedOut,
+    /// Signed in (for ratings), syncing not turned on here.
+    Off,
+    /// The account no longer takes this sign-in: signed out here.
+    Ended,
     /// Offline: changes wait.
     Waiting,
     Syncing,
     Synced { at_ms: i64 },
+    /// The account would take many songs or playlists out: waiting to be asked.
+    Held(Held),
     Problem(String),
 }
 
@@ -269,6 +475,7 @@ pub enum SyncState {
 struct Wake {
     dirty_at: Option<Instant>,
     now: bool,
+    decision: Option<Decision>,
 }
 
 struct Worker {
@@ -306,6 +513,26 @@ pub fn sync_now() {
         w.now = true;
         worker().bell.notify_all();
     }
+}
+
+/// Remove Here Too, or Keep Them.
+pub fn decide(d: Decision) {
+    if let Ok(mut w) = worker().wake.lock() {
+        w.decision = Some(d);
+        w.now = true;
+        worker().bell.notify_all();
+    }
+}
+
+/// Turns syncing on for the signed-in account here, and syncs at once.
+pub fn turn_on() {
+    feedback::set_sync_on(true);
+    sync_now();
+}
+
+/// When this computer's lists last matched the account's (ms, this clock); None: not yet.
+pub fn last_synced() -> Option<i64> {
+    Some(crate::db::sync_at_ms()).filter(|t| *t > 0)
 }
 
 const SETTLE: Duration = Duration::from_secs(2);
@@ -352,6 +579,22 @@ impl Local for AppLocal {
     fn resend_all(&self) {
         crate::db::resend_all()
     }
+    fn removals(&self, likes: &[LikeRow], lists: &[PlaylistRow]) -> Removals {
+        crate::db::removals(likes, lists)
+    }
+    fn keep(&self, r: &Removals) {
+        crate::db::keep_removals(r)
+    }
+    fn clear_gone(&self) {
+        crate::db::clear_gone();
+        crate::db::set_sync_at_ms(0);
+    }
+    fn joined(&self) -> bool {
+        crate::db::sync_joined()
+    }
+    fn set_joined(&self, joined: bool) {
+        crate::db::set_sync_joined(joined)
+    }
 }
 
 /// Starts the worker (once): a round on start, ~2 s after changes here, every minute and on Sync Now.
@@ -365,6 +608,7 @@ pub fn start(apply: Box<dyn Fn(Vec<LikeRow>, Vec<PlaylistRow>) -> bool + Send>) 
     let local = AppLocal { apply };
     let _ = std::thread::Builder::new().name("radiance-sync".into()).spawn(move || {
         let mut wait = Duration::ZERO;
+        let mut decision = None;
         loop {
             {
                 let w = worker();
@@ -379,18 +623,35 @@ pub fn start(apply: Box<dyn Fn(Vec<LikeRow>, Vec<PlaylistRow>) -> bool + Send>) 
                     let step = g.dirty_at.map(|d| SETTLE.saturating_sub(d.elapsed())).unwrap_or(left).min(left).max(Duration::from_millis(50));
                     g = w.bell.wait_timeout(g, step).unwrap_or_else(|e| e.into_inner()).0;
                 }
+                decision = g.decision.or(decision);
                 *g = Wake::default();
             }
             let Some(account) = feedback::signed_in() else {
-                set_state(SyncState::SignedOut);
+                if state() != SyncState::Ended {
+                    set_state(SyncState::SignedOut);
+                }
                 wait = EVERY;
                 continue;
             };
-            set_state(SyncState::Syncing);
+            if !feedback::sync_on() {
+                set_state(SyncState::Off);
+                wait = EVERY;
+                continue;
+            }
+            if !matches!(state(), SyncState::Held(_)) {
+                set_state(SyncState::Syncing);
+            }
             let who = if account.email.is_empty() { account.name.clone() } else { account.email.to_lowercase() };
-            wait = match round(&feedback::base(), &account.token, &who, &local) {
-                Ok(()) => {
-                    set_state(SyncState::Synced { at_ms: now_ms() });
+            wait = match round_decided(&feedback::base(), &account.token, &who, &local, &mut decision) {
+                Ok(held) => {
+                    match held {
+                        Some(h) => set_state(SyncState::Held(h)),
+                        None => {
+                            let at = now_ms();
+                            crate::db::set_sync_at_ms(at);
+                            set_state(SyncState::Synced { at_ms: at });
+                        }
+                    }
                     EVERY
                 }
                 Err(Failure::Offline) => {
@@ -398,13 +659,16 @@ pub fn start(apply: Box<dyn Fn(Vec<LikeRow>, Vec<PlaylistRow>) -> bool + Send>) 
                     RETRY
                 }
                 Err(Failure::SignInAgain) => {
-                    // the account no longer takes this sign-in: signed out here, the lists stay as they are
-                    feedback::forget();
-                    set_state(SyncState::SignedOut);
+                    // the account no longer takes this sign-in: signed out here, the lists stay as they are (unless
+                    // signed in again meanwhile)
+                    if feedback::signed_in().is_some_and(|a| a.token == account.token) {
+                        feedback::forget();
+                        set_state(SyncState::Ended);
+                    }
                     EVERY
                 }
                 Err(Failure::TooMany(s)) => {
-                    set_state(SyncState::Waiting);
+                    set_state(SyncState::Problem(SLOW_DOWN.into()));
                     Duration::from_secs(s.max(5))
                 }
                 Err(Failure::Refused(m)) | Err(Failure::Other(m)) | Err(Failure::SignInStopped(m)) => {
@@ -413,7 +677,7 @@ pub fn start(apply: Box<dyn Fn(Vec<LikeRow>, Vec<PlaylistRow>) -> bool + Send>) 
                     EVERY
                 }
                 Err(Failure::Unavailable) => {
-                    set_state(SyncState::Waiting);
+                    set_state(SyncState::Problem(SERVER_DOWN.into()));
                     EVERY
                 }
             };
@@ -424,6 +688,21 @@ pub fn start(apply: Box<dyn Fn(Vec<LikeRow>, Vec<PlaylistRow>) -> bool + Send>) 
 // ------------------------------------------------------------------ its words (the GTK app's Account, the beta's Settings)
 
 pub const SIGNED_OUT: &str = "Sign in to keep your Liked Songs and playlists on every device.";
+pub const OFF: &str = "Syncing is off on this computer.";
+pub const ENDED: &str = "You've been signed out. Sign in again to keep syncing: your lists are still here.";
+const SERVER_DOWN: &str = "Radiance's server isn't answering right now. Your changes are kept and sent when it does.";
+const SLOW_DOWN: &str = "Radiance's server is busy. Syncing goes on by itself in a moment.";
+
+/// "12 Liked Songs and 1 playlist were removed on another device."
+pub fn held_words(h: Held) -> String {
+    let many = |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
+    let what = match (h.songs, h.lists) {
+        (s, 0) => many(s, "liked song", "liked songs"),
+        (0, l) => many(l, "playlist", "playlists"),
+        (s, l) => format!("{} and {}", many(s, "liked song", "liked songs"), many(l, "playlist", "playlists")),
+    };
+    format!("{what} removed on another device. Nothing is removed here until you choose.")
+}
 
 /// "Synced just now" / "Synced 2 min ago" / "Synced 3 h ago" / "Synced 2 days ago".
 pub fn synced_words(at_ms: i64, now_ms: i64) -> String {
@@ -443,10 +722,24 @@ pub fn synced_words(at_ms: i64, now_ms: i64) -> String {
 pub fn state_words(state: &SyncState, now_ms: i64) -> String {
     match state {
         SyncState::SignedOut => SIGNED_OUT.into(),
+        SyncState::Off => OFF.into(),
+        SyncState::Ended => ENDED.into(),
+        SyncState::Held(h) => held_words(*h),
         SyncState::Waiting => "Waiting for internet: your changes are kept and sent then.".into(),
         SyncState::Syncing => "Syncing…".into(),
         SyncState::Synced { at_ms } => synced_words(*at_ms, now_ms),
         SyncState::Problem(why) => why.clone(),
+    }
+}
+
+/// [state_words], with when the lists last matched where they don't say it themselves.
+pub fn line_words(state: &SyncState, last_ms: Option<i64>, now_ms: i64) -> String {
+    let words = state_words(state, now_ms);
+    match (state, last_ms) {
+        (SyncState::Waiting | SyncState::Syncing | SyncState::Held(_) | SyncState::Problem(_), Some(at)) => {
+            format!("{words}\nLast synced {}.", synced_words(at, now_ms).trim_start_matches("Synced "))
+        }
+        _ => words,
     }
 }
 
@@ -455,6 +748,8 @@ pub fn foot_words(state: &SyncState, now_ms: i64) -> String {
     match state {
         SyncState::Waiting => "Waiting for internet".into(),
         SyncState::Problem(_) => "Not synced: open Account".into(),
+        SyncState::Off => "Syncing is off: open Account".into(),
+        SyncState::Held(_) => "Open Account to choose".into(),
         other => state_words(other, now_ms),
     }
 }

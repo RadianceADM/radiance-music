@@ -1467,6 +1467,16 @@ impl Controller {
         crate::sync::sync_now();
     }
 
+    /// Account's Turn On Sync (signed in for ratings already).
+    pub fn sync_turn_on(&self) {
+        crate::sync::turn_on();
+    }
+
+    /// Account's answer about songs removed on another device.
+    pub fn sync_decide(&self, remove: bool) {
+        crate::sync::decide(if remove { crate::sync::Decision::Remove } else { crate::sync::Decision::Keep });
+    }
+
     /// Sign Out (here and there).
     pub fn sign_out(&self) {
         self.post(|e| e.sign_out());
@@ -2462,7 +2472,8 @@ impl Engine {
             }
         }
         if !added.is_empty() || !removed.is_empty() {
-            *self.liked.borrow_mut() = crate::db::liked();
+            let Some(liked) = crate::db::liked_read() else { return false };
+            *self.liked.borrow_mut() = liked;
             for t in added {
                 let missing = t.file.as_ref().is_none_or(|f| !std::path::Path::new(f).exists());
                 let saves = crate::library::saves(&t) || (t.source == Source::YouTube && crate::servers::any_joined());
@@ -3557,10 +3568,10 @@ impl Engine {
                 });
                 match got {
                     Ok(_) => {
-                        crate::sync::sync_now();
+                        crate::sync::turn_on();
                         e.toast("Signed in. Your Liked Songs and playlists will sync.".into());
                     }
-                    Err(f) => e.toast(f.words()),
+                    Err(f) => e.toast(f.sign_in_words()),
                 }
             },
         );
@@ -3569,6 +3580,7 @@ impl Engine {
     fn sign_out(self: &Rc<Self>) {
         let account = self.shared.sources.account();
         crate::feedback::forget();
+        crate::sync::sync_now(); // the worker sees it's signed out
         self.set_rating(|r| r.account = None);
         if let Some(a) = account {
             self.bg(move || crate::feedback::sign_out_there(&a.token), |_, ()| {});

@@ -4,7 +4,7 @@ The same features on the computer (Linux and Windows) and the phone (Android). T
 screens are made for a phone, so they look and work differently; this list is about what each
 one **can do**, not how it looks. Kept in step with every change (owner, 2026-11-02).
 
-As of: computer **0.7.27**, phone **1.2.3** (released versions). Built but not released yet:
+As of: computer **0.7.28**, phone **1.2.3** (released versions). Built but not released yet:
 marked 🔜.
 
 ✅ has it · ❌ missing (a gap to close) · ➖ not needed there (the platform does it its own way)
@@ -25,7 +25,7 @@ marked 🔜.
 | Home rows: recently played, liked songs | ✅ | ✅ | ✅ | ✅ | 🔜 | |
 | Albums, Artists, Genres pages | ✅ | ✅ | ✅ | ❌ | 🔜 | |
 | Playlists (make, add, rename, delete) | ✅ | ✅ | ✅ | ❌ | ❌ | |
-| Account: Liked Songs and playlists on every device | ✅ | ✅ | ✅ | 🔜 | 🔜 | Menu › Account… (the beta: Settings › Account): sign in with Google; likes, unlikes and playlist changes sync within seconds, the later change wins; signing out keeps the lists (Board #1757; phone #1759, iPhone #1760) |
+| Account: Liked Songs and playlists on every device | ✅ | ✅ | ✅ | ✅ | 🔜 | computer 0.7.28 (Menu › Account…; the beta: Settings › Account), phone 1.4.0: sign in with Google; likes, unlikes and playlist changes sync within seconds, the later change wins; many removals at once wait for Keep Them or Remove Here Too; signing out keeps the lists (Board #1757; iPhone #1760) |
 | History | ✅ | ✅ | ✅ | ✅ | 🔜 | computer keeps 1000, phone 300; iPhone: 300 |
 | Liked Songs: A to Z rail, own search, Play, Shuffle | ✅ | ✅ | ✅ | ✅ | 🔜 | |
 | Downloading: the liked songs not saved yet, with how many, in the sidebar | 🔜 | 🔜 | ✅ | ❌ | ❌ | always there; the ones saving now first, Fix missing on its page (#66) |

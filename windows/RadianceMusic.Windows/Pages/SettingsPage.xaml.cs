@@ -17,6 +17,7 @@ namespace RadianceMusic.Pages;
 public sealed partial class SettingsPage : Page
 {
     private static readonly string[] Sections = { "Playing", "Storage", "Help", "Account" };
+    private static readonly string[] SectionGlyphs = { "\uE768", "\uE8B7", "\uE897", "\uE77B" };
     private EngineHub? hub;
     private readonly HelpWords w = Ffi.HelpWords();
     private readonly SelectorBar bar = new();
@@ -46,7 +47,7 @@ public sealed partial class SettingsPage : Page
         InitializeComponent();
         NavigationCacheMode = NavigationCacheMode.Required;
         body.Children.Add(PageKit.Title("Settings"));
-        foreach (var s in Sections) bar.Items.Add(new SelectorBarItem { Text = s });
+        for (var i = 0; i < Sections.Length; i++) bar.Items.Add(new SelectorBarItem { Text = Sections[i], Icon = new FontIcon { Glyph = SectionGlyphs[i] } });
         bar.SelectionChanged += (_, _) =>
         {
             shown = Math.Max(0, bar.Items.IndexOf(bar.SelectedItem));
@@ -282,9 +283,22 @@ public sealed partial class SettingsPage : Page
             line.Children.Add(new TextBlock { Text = a.Line, TextWrapping = TextWrapping.Wrap, Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"] });
             box.Children.Add(line);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 0) };
-            var now = PageKit.IconButton("\uE72C", "Sync Now", () => hub.Engine.SyncNow());
-            now.IsEnabled = !a.Syncing;
-            buttons.Children.Add(now);
+            if (!a.SyncOn)
+            {
+                buttons.Children.Add(PageKit.IconButton("\uE895", "Turn On Sync", () => { hub.Engine.SyncTurnOn(); Render(); }, accent: true));
+            }
+            else if (a.Held)
+            {
+                box.Children.Add(PageKit.Note("Keep Them puts them back on your account. Remove Here Too moves their saved files to the Recycle Bin."));
+                buttons.Children.Add(PageKit.IconButton("\uEB51", "Keep Them", () => hub.Engine.SyncDecide(false), accent: true));
+                buttons.Children.Add(PageKit.IconButton("\uE74D", "Remove Here Too", () => hub.Engine.SyncDecide(true)));
+            }
+            else
+            {
+                var now = PageKit.IconButton("\uE72C", "Sync Now", () => hub.Engine.SyncNow());
+                now.IsEnabled = !a.Syncing;
+                buttons.Children.Add(now);
+            }
             buttons.Children.Add(PageKit.IconButton("\uF3B1", w.SignOut, () =>
             {
                 hub.Engine.SignOut();

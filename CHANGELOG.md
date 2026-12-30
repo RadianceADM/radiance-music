@@ -2,11 +2,13 @@
 
 ## v0.7.28 — 2026-12-30
 
-- **Your Liked Songs and playlists on every device:** Menu › Account… (the Windows beta: Settings › Account) signs in with Google, the same sign-in ratings use. Signed in, a like, an unlike or a playlist change goes to your Radiance account within seconds and shows on your other computers within a minute; when two devices change the same thing, the later change wins.
-  - **First sign-in on a computer:** its lists and the account's are joined, nothing is dropped.
-  - **A song liked on another computer** is saved here as liking it here would; **one unliked elsewhere** goes to the Trash (after it stops playing, if it's the one playing).
-  - **Offline:** changes wait and go when the internet is back. The sidebar's foot says how syncing is getting on.
+- **Your Liked Songs and playlists on every device:** Menu › Account… (the Windows beta: Settings › Account) signs in with Google, the same sign-in ratings use. Signed in, a like, an unlike or a playlist change goes to your Radiance account within seconds and shows on your other computers and your Android phone; when two devices change the same thing, the later change wins.
+  - **First sign-in on a computer:** its lists and the account's are joined, nothing is taken out.
+  - **A song liked on another device** is saved here as liking it here would; **one unliked elsewhere** goes to the Trash (after it stops playing, if it's the one playing).
+  - **Many removed at once elsewhere:** nothing is removed here until you choose Keep Them or Remove Here Too.
+  - **Offline:** changes wait and go when the internet is back. Account says when it last synced.
   - **Signing out** keeps your lists on this computer as they are; they just stop syncing. Your saved files never leave the computer: only the songs' names and details are kept with your account.
+  - **Signed in before for ratings?** Nothing is sent until you press Turn On Sync in Account.
 
 ## v0.7.27 — 2026-12-30
 

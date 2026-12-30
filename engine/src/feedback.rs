@@ -183,6 +183,16 @@ pub enum Failure {
 }
 
 impl Failure {
+    /// Why a sign-in didn't go (no answers are waiting, unlike [Failure::words]).
+    pub fn sign_in_words(&self) -> String {
+        match self {
+            Failure::Offline => "You're offline, or Radiance's server didn't answer. Try again in a moment.".into(),
+            Failure::SignInAgain => "That sign-in didn't finish. Try again.".into(),
+            Failure::Unavailable => "Signing in isn't available right now. Try again later.".into(),
+            other => other.words(),
+        }
+    }
+
     pub fn words(&self) -> String {
         match self {
             Failure::Offline => "You're offline, or Radiance Music's site didn't answer. Your answers are kept: try again in a moment.".into(),
@@ -323,7 +333,7 @@ pub fn sign_in_ready(port: u16) -> Result<(), Failure> {
     });
     let resp = agent.get(&sign_in_url(&pkce(), port)).call().map_err(|_| Failure::Offline)?;
     match resp.status().as_u16() {
-        503 => Err(Failure::SignInStopped("Signing in to Radiance Music isn't set up yet. Your answers are kept: try again later.".into())),
+        503 => Err(Failure::SignInStopped("Signing in to Radiance Music isn't set up yet. Try again later.".into())),
         429 => Err(Failure::TooMany(resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok()).unwrap_or(60))),
         _ => Ok(()),
     }
@@ -379,7 +389,7 @@ impl Loopback {
         } else if let Some(code) = q("code").filter(|c| !c.is_empty()) {
             Ok(code)
         } else if q("error").as_deref() == Some("access_denied") {
-            Err(Failure::SignInStopped("Sign-in cancelled. Your answers are kept.".into()))
+            Err(Failure::SignInStopped("Sign-in cancelled.".into()))
         } else {
             Err(Failure::SignInStopped("Google's sign-in didn't finish. Try again in a moment.".into()))
         };
@@ -480,6 +490,10 @@ fn keyring() -> Option<keyring::Entry> {
 /// Who's signed in here, if anyone (call off the window's thread: the keyring may take a moment).
 pub fn signed_in() -> Option<Account> {
     let s = load();
+    // never signed in here (a sign-in always keeps a name and an email): the keyring isn't asked
+    if s.get("name").is_none() && s.get("email").is_none() && s.get("token").is_none() {
+        return None;
+    }
     let token = keyring().and_then(|k| k.get_password().ok()).or_else(|| s["token"].as_str().map(str::to_string)).filter(|t| !t.is_empty())?;
     Some(Account { token, name: s["name"].as_str().unwrap_or_default().into(), email: s["email"].as_str().unwrap_or_default().into() })
 }
@@ -487,6 +501,12 @@ pub fn signed_in() -> Option<Account> {
 /// Keeps a sign-in: the token in the keyring (the file only where there's no keyring).
 pub fn keep(a: &Account) {
     let mut s = load();
+    // another account than before doesn't inherit "syncing on"
+    if s["email"].as_str() != Some(a.email.as_str()) {
+        if let Some(o) = s.as_object_mut() {
+            o.remove("sync");
+        }
+    }
     s["name"] = json!(a.name);
     s["email"] = json!(a.email);
     match keyring().map(|k| k.set_password(&a.token)) {
@@ -510,10 +530,22 @@ pub fn forget() {
     }
     let mut s = load();
     if let Some(o) = s.as_object_mut() {
-        for k in ["token", "name", "email"] {
+        for k in ["token", "name", "email", "sync"] {
             o.remove(k);
         }
     }
+    save(&s);
+}
+
+/// Liked Songs and playlists sync with the signed-in account: turned on in Account (a sign-in for ratings alone
+/// sends no lists, as on the phone).
+pub fn sync_on() -> bool {
+    load()["sync"].as_bool().unwrap_or(false)
+}
+
+pub fn set_sync_on(on: bool) {
+    let mut s = load();
+    s["sync"] = json!(on);
     save(&s);
 }
 

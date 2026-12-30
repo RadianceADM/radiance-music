@@ -10,7 +10,7 @@ use radiance_core::library_sync::{merge_like, merge_playlist, LikeRow, PlaylistR
 use radiance_core::track::{Source, Track};
 use radiance_engine::db::Store;
 use radiance_engine::feedback::Failure;
-use radiance_engine::sync::{self, Local};
+use radiance_engine::sync::{self, Decision, Held, Local, Removals};
 use serde_json::{json, Value};
 
 #[derive(Default)]
@@ -22,6 +22,8 @@ struct Account {
 
 /// The stand-in admin: one account per token; "too-big" answers 413; "revoked" answers 401.
 struct Admin {
+    /// GETs of a later page answered 429 this many times.
+    busy: Mutex<u32>,
     accounts: Mutex<HashMap<String, Account>>,
     base: String,
 }
@@ -29,7 +31,7 @@ struct Admin {
 impl Admin {
     fn start() -> Arc<Admin> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let admin = Arc::new(Admin { accounts: Mutex::new(HashMap::new()), base: format!("http://{}", listener.local_addr().unwrap()) });
+        let admin = Arc::new(Admin { busy: Mutex::new(0), accounts: Mutex::new(HashMap::new()), base: format!("http://{}", listener.local_addr().unwrap()) });
         let a = admin.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -63,7 +65,7 @@ impl Admin {
         reader.read_exact(&mut body).unwrap();
         let (status, answer) = self.answer(&line, &token, &body);
         let text = answer.to_string();
-        let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nDate: Thu, 01 Jan 2032 00:00:00 GMT\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+        let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nDate: Thu, 01 Jan 2032 00:00:00 GMT\r\nRetry-After: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
     }
 
     fn answer(&self, line: &str, token: &str, body: &[u8]) -> (u16, Value) {
@@ -72,6 +74,27 @@ impl Admin {
         }
         if token == "too-big" && line.starts_with("POST") {
             return (413, json!({"error": "too_big", "message": "Your library is bigger than Radiance Music keeps."}));
+        }
+        // answers that are no answer: nothing in them may take anything out
+        match token {
+            "empty" => return (200, json!({})),
+            "nonsense" => return (200, json!("<html>Down for maintenance</html>")),
+            "down" => return (500, Value::Null),
+            _ => {}
+        }
+        if line.contains("&page=") {
+            let mut busy = self.busy.lock().unwrap();
+            if *busy > 0 {
+                *busy -= 1;
+                return (429, json!({"message": "Too Many Attempts."}));
+            }
+        }
+        if token == "picky" && line.starts_with("POST") {
+            // as the admin refuses one broken row: the whole request, saying which
+            let v: Value = serde_json::from_slice(body).unwrap();
+            if let Some(i) = v["likes"].as_array().unwrap().iter().position(|l| l["key"] == "yt:bad") {
+                return (422, json!({"message": "A song’s details are too long.", "errors": {format!("likes.{i}.track"): ["long"]}}));
+            }
         }
         let mut all = self.accounts.lock().unwrap();
         let acc = all.entry(token.to_string()).or_default();
@@ -174,6 +197,21 @@ impl Local for Device {
     fn resend_all(&self) {
         self.0.resend_all()
     }
+    fn removals(&self, likes: &[LikeRow], lists: &[PlaylistRow]) -> Removals {
+        self.0.removals(likes, lists)
+    }
+    fn keep(&self, r: &Removals) {
+        self.0.keep_removals(r)
+    }
+    fn clear_gone(&self) {
+        self.0.clear_gone()
+    }
+    fn joined(&self) -> bool {
+        self.0.meta("sync_joined") != 0
+    }
+    fn set_joined(&self, joined: bool) {
+        self.0.set_meta("sync_joined", joined as i64)
+    }
 }
 
 /// A device whose database can't take what comes from the account.
@@ -212,6 +250,21 @@ impl Local for Broken {
     }
     fn resend_all(&self) {
         self.0.resend_all()
+    }
+    fn removals(&self, likes: &[LikeRow], lists: &[PlaylistRow]) -> Removals {
+        self.0.removals(likes, lists)
+    }
+    fn keep(&self, r: &Removals) {
+        self.0.keep_removals(r)
+    }
+    fn clear_gone(&self) {
+        self.0.clear_gone()
+    }
+    fn joined(&self) -> bool {
+        self.0.meta("sync_joined") != 0
+    }
+    fn set_joined(&self, joined: bool) {
+        self.0.set_meta("sync_joined", joined as i64)
     }
 }
 
@@ -399,4 +452,188 @@ fn a_picture_that_isnt_a_web_address_stays_here() {
     assert!(wire.get("art").is_none_or(|a| a == ""));
     t.art = "https://i.ytimg.com/vi/x/hq.jpg".into();
     assert_eq!(sync::wire_track(&t.to_json().to_string(), None)["art"], "https://i.ytimg.com/vi/x/hq.jpg");
+}
+
+fn many(range: std::ops::Range<u32>) -> Vec<Track> {
+    range.map(|i| song(&i.to_string())).collect()
+}
+
+/// Two devices on one account, 40 songs each, then the second unlikes all but `left`.
+fn cleared_elsewhere(admin: &Admin, left: u32) -> (Device, Device) {
+    let (a, b) = (Device(Store::memory()), Device(Store::memory()));
+    a.0.set_liked(&many(0..40));
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    sync::round(&admin.base, "t", "A", &b).unwrap();
+    pause();
+    b.0.set_liked(&many(0..left));
+    sync::round(&admin.base, "t", "A", &b).unwrap();
+    (a, b)
+}
+
+#[test]
+fn many_removals_at_once_wait_to_be_asked_then_go() {
+    let admin = Admin::start();
+    let (a, _b) = cleared_elsewhere(&admin, 0);
+    for _ in 0..2 {
+        assert_eq!(sync::round(&admin.base, "t", "A", &a).unwrap(), Some(Held { songs: 40, lists: 0 }));
+        assert_eq!(a.0.liked().len(), 40, "nothing is taken out while it waits");
+    }
+    let mut decision = Some(Decision::Remove);
+    assert_eq!(sync::round_decided(&admin.base, "t", "A", &a, &mut decision).unwrap(), None);
+    assert!(a.0.liked().is_empty() && decision.is_none());
+}
+
+#[test]
+fn many_removals_kept_go_back_to_the_account() {
+    let admin = Admin::start();
+    let (a, b) = cleared_elsewhere(&admin, 2);
+    assert!(sync::round(&admin.base, "t", "A", &a).unwrap().is_some());
+    pause();
+    sync::round_decided(&admin.base, "t", "A", &a, &mut Some(Decision::Keep)).unwrap();
+    assert_eq!(a.0.liked().len(), 40);
+    assert_eq!(sync::round(&admin.base, "t", "A", &a).unwrap(), None);
+    sync::round(&admin.base, "t", "A", &b).unwrap();
+    assert_eq!(b.0.liked().len(), 40, "back on the other device too");
+}
+
+#[test]
+fn a_few_removals_are_just_taken() {
+    let admin = Admin::start();
+    let (a, _b) = cleared_elsewhere(&admin, 37);
+    assert_eq!(sync::round(&admin.base, "t", "A", &a).unwrap(), None);
+    assert_eq!(a.0.liked().len(), 37);
+}
+
+#[test]
+fn joining_takes_nothing_out() {
+    let admin = Admin::start();
+    let phone = Device(Store::memory());
+    phone.0.set_liked(&[song("1"), song("2")]);
+    sync::round(&admin.base, "t", "A", &phone).unwrap();
+    let computer = Device(Store::memory());
+    computer.0.set_liked(&[song("1"), song("3")]);
+    pause();
+    phone.0.set_liked(&[song("2")]); // unliked on the phone after the computer liked it
+    sync::round(&admin.base, "t", "A", &phone).unwrap();
+    pause();
+    sync::round(&admin.base, "t", "A", &computer).unwrap();
+    let mut got = keys(&computer);
+    got.sort();
+    assert_eq!(got, ["yt:1", "yt:2", "yt:3"]);
+    sync::round(&admin.base, "t", "A", &phone).unwrap();
+    assert_eq!(phone.0.liked().len(), 3);
+}
+
+#[test]
+fn an_empty_or_broken_answer_takes_nothing_out() {
+    let admin = Admin::start();
+    for token in ["empty", "nonsense", "down"] {
+        let a = Device(Store::memory());
+        a.0.set_liked(&many(0..40));
+        a.0.create_playlist("Road");
+        a.set_synced_for("A");
+        a.set_joined(true);
+        a.set_rev(7);
+        let _ = sync::round(&admin.base, token, "A", &a);
+        assert_eq!((a.0.liked().len(), a.0.playlists().len()), (40, 1), "{token}");
+    }
+}
+
+#[test]
+fn another_account_doesnt_hear_the_first_ones_unlikes() {
+    let admin = Admin::start();
+    let phone = Device(Store::memory());
+    phone.0.set_liked(&[song("1")]);
+    sync::round(&admin.base, "b", "B", &phone).unwrap();
+    pause();
+    let computer = Device(Store::memory());
+    computer.0.set_liked(&[song("1"), song("2")]);
+    sync::round(&admin.base, "a", "A", &computer).unwrap();
+    computer.0.set_liked(&[song("2")]); // unliked while on account A
+    sync::round(&admin.base, "b", "B", &computer).unwrap();
+    sync::round(&admin.base, "b", "B", &phone).unwrap();
+    let mut got = keys(&phone);
+    got.sort();
+    assert_eq!(got, ["yt:1", "yt:2"]);
+}
+
+#[test]
+fn a_playlist_delete_not_sent_yet_survives_an_edit_from_elsewhere() {
+    let admin = Admin::start();
+    let (a, b) = (Device(Store::memory()), Device(Store::memory()));
+    let id = a.0.create_playlist("Road");
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    sync::round(&admin.base, "t", "A", &b).unwrap();
+    pause();
+    b.0.rename_playlist(1, "Road trip");
+    sync::round(&admin.base, "t", "A", &b).unwrap();
+    pause();
+    a.0.delete_playlist(id);
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    sync::round(&admin.base, "t", "A", &b).unwrap();
+    assert!(a.0.playlists().is_empty() && b.0.playlists().is_empty(), "{:?} {:?}", a.0.playlists(), b.0.playlists());
+}
+
+#[test]
+fn one_row_the_account_wont_take_doesnt_hold_the_rest() {
+    let admin = Admin::start();
+    let a = Device(Store::memory());
+    a.0.set_liked(&[song("1"), song("bad"), song("2")]);
+    a.0.create_playlist("Road");
+    assert!(matches!(sync::round(&admin.base, "picky", "P", &a), Err(Failure::Refused(_))));
+    let all = admin.accounts.lock().unwrap();
+    assert_eq!((all["picky"].likes.len(), all["picky"].lists.len()), (2, 1));
+    let (likes, lists) = a.0.unsent();
+    assert_eq!((likes.len(), likes[0].key.as_str(), lists.len()), (1, "yt:bad", 0));
+    assert_eq!(a.0.liked().len(), 3);
+}
+
+#[test]
+fn a_busy_admin_is_waited_for_between_pages() {
+    let admin = Admin::start();
+    let (a, b) = (Device(Store::memory()), Device(Store::memory()));
+    a.0.set_liked(&many(0..9));
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    *admin.busy.lock().unwrap() = 2;
+    sync::round(&admin.base, "t", "A", &b).unwrap();
+    assert_eq!(b.0.liked().len(), 9);
+}
+
+#[test]
+fn an_account_made_again_gets_everything_again() {
+    let admin = Admin::start();
+    let a = Device(Store::memory());
+    a.0.set_liked(&many(0..10));
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    admin.accounts.lock().unwrap().remove("t"); // removed and made again: its rev starts over
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    assert_eq!(a.0.liked().len(), 10);
+    assert_eq!(admin.accounts.lock().unwrap()["t"].likes.len(), 10);
+}
+
+#[test]
+fn details_are_measured_as_the_admin_measures_them() {
+    // 300 Japanese characters are 900 bytes here, 1800 as PHP writes them
+    let mut t = song("x");
+    t.title = "歌".repeat(300);
+    t.artist = "手".repeat(300);
+    t.art = "https://e.com/a".into();
+    let wire = sync::wire_track(&t.to_json().to_string(), None);
+    assert!(sync::php_len(&wire) <= sync::MOST_TRACK, "{}", sync::php_len(&wire));
+    assert_eq!(sync::php_len(&json!({"a": "/é", "b": ""})), r#"{"a":"\/\u00e9","b":null}"#.len());
+}
+
+#[test]
+fn a_big_library_goes_and_comes_in_parts() {
+    let admin = Admin::start();
+    let (a, b) = (Device(Store::memory()), Device(Store::memory()));
+    a.0.set_liked(&many(0..1200));
+    sync::round(&admin.base, "t", "A", &a).unwrap();
+    assert!(a.0.unsent().0.is_empty());
+    assert_eq!(admin.accounts.lock().unwrap()["t"].likes.len(), 1200);
+    let started = std::time::Instant::now();
+    sync::round(&admin.base, "t", "A", &b).unwrap();
+    assert_eq!(b.0.liked().len(), 1200);
+    println!("1200 songs joined in {:?}", started.elapsed());
 }

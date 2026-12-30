@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::feedback::{self, Account};
-use crate::sync::{self, foot_words, state_words, SyncState, SIGNED_OUT};
+use crate::sync::{self, foot_words, line_words, Decision, Held, SyncState, ENDED, SIGNED_OUT};
 use radiance_core::library_sync::{LikeRow, PlaylistRow};
 
 /// What the Account dialog and the sidebar's foot show.
@@ -15,20 +15,33 @@ use radiance_core::library_sync::{LikeRow, PlaylistRow};
 pub(super) struct Shown {
     pub account: Option<(String, String)>,
     pub state: SyncState,
+    /// When the lists last matched the account's.
+    pub last: Option<i64>,
+    /// The browser's sign-in is on its way.
+    pub signing: bool,
+    /// Why the last sign-in didn't go.
+    pub error: Option<String>,
 }
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-/// RADIANCE_SHOT_ACCOUNT=signed-out|synced|waiting|problem: what the screenshots show (nothing is sent).
+/// RADIANCE_SHOT_ACCOUNT=signed-out|signing|error|off|synced|waiting|problem|held: what the screenshots show
+/// (nothing is sent).
 fn shot_shown() -> Option<Shown> {
     let who = Some(("Juan dela Cruz".to_string(), "juan@example.com".to_string()));
+    let last = Some(now_ms() - 2 * 3_600_000);
+    let of = |account: Option<(String, String)>, state| Shown { account, state, last, signing: false, error: None };
     Some(match std::env::var("RADIANCE_SHOT_ACCOUNT").ok()?.as_str() {
-        "signed-out" => Shown { account: None, state: SyncState::SignedOut },
-        "waiting" => Shown { account: who, state: SyncState::Waiting },
-        "problem" => Shown { account: who, state: SyncState::Problem("Your library is bigger than Radiance Music keeps (20 000 liked songs, 500 playlists, 5 000 songs a playlist).".into()) },
-        _ => Shown { account: who, state: SyncState::Synced { at_ms: now_ms() - 120_000 } },
+        "signed-out" => of(None, SyncState::SignedOut),
+        "signing" => Shown { signing: true, ..of(None, SyncState::SignedOut) },
+        "error" => Shown { error: Some(feedback::Failure::Offline.sign_in_words()), ..of(None, SyncState::SignedOut) },
+        "off" => of(who, SyncState::Off),
+        "waiting" => of(who, SyncState::Waiting),
+        "problem" => of(who, SyncState::Problem("Your library is bigger than your account keeps.".into())),
+        "held" => of(who, SyncState::Held(Held { songs: 42, lists: 1 })),
+        _ => of(who, SyncState::Synced { at_ms: now_ms() - 120_000 }),
     })
 }
 
@@ -39,6 +52,9 @@ thread_local! {
     static FOOT: RefCell<Option<(gtk::Label, gtk::Label)>> = const { RefCell::new(None) };
     static DIALOG: RefCell<Option<(glib::WeakRef<adw::PreferencesDialog>, adw::PreferencesGroup, Arc<AtomicBool>)>> = const { RefCell::new(None) };
     static LAST: RefCell<Option<Shown>> = const { RefCell::new(None) };
+    /// The browser's sign-in on its way (its Cancel), and why the last one didn't go.
+    static SIGNING: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    static ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The rows the Account dialog shows now (made again when what's shown changes).
     static ROWS: RefCell<Vec<gtk::Widget>> = const { RefCell::new(Vec::new()) };
 }
@@ -89,7 +105,8 @@ impl Ui {
             }
         }
         if !added.is_empty() || !removed.is_empty() {
-            *self.liked.borrow_mut() = crate::db::liked();
+            let Some(liked) = crate::db::liked_read() else { return false };
+            *self.liked.borrow_mut() = liked;
             for t in added {
                 let missing = t.file.as_ref().is_none_or(|f| !Path::new(f).exists());
                 let saves = library::saves(&t) || (t.source == Source::YouTube && crate::servers::any_joined());
@@ -167,11 +184,21 @@ impl Ui {
         }
         let me = Rc::downgrade(self);
         bg(
-            || Shown { account: feedback::signed_in().map(|a| (a.name, a.email)), state: sync::state() },
-            move |mut s| {
-                if s.account.is_none() {
-                    s.state = SyncState::SignedOut;
+            || {
+                let account = feedback::signed_in().map(|a| (a.name, a.email));
+                let mut state = sync::state();
+                match &account {
+                    None if state != SyncState::Ended => state = SyncState::SignedOut,
+                    Some(_) if !feedback::sync_on() => state = SyncState::Off,
+                    // just turned on, before the first round
+                    Some(_) if matches!(state, SyncState::Off | SyncState::SignedOut | SyncState::Ended) => state = SyncState::Syncing,
+                    _ => {}
                 }
+                Shown { account, state, last: sync::last_synced(), signing: false, error: None }
+            },
+            move |mut s| {
+                s.signing = SIGNING.with(|x| x.borrow().is_some());
+                s.error = ERROR.with(|x| x.borrow().clone());
                 if let Some(me) = me.upgrade() {
                     me.show_account(s);
                 }
@@ -188,6 +215,7 @@ impl Ui {
                 }
                 line.set_label(&match &s.account {
                     Some(_) => foot_words(&s.state, now_ms()),
+                    None if s.state == SyncState::Ended => "Signed out: sign in again".into(),
                     None => "Keep your lists on every device".into(),
                 });
             }
@@ -195,15 +223,15 @@ impl Ui {
         let changed = LAST.with(|l| l.replace(Some(s.clone())).as_ref() != Some(&s));
         let open = DIALOG.with(|d| d.borrow().as_ref().map(|(w, g, stop)| (w.upgrade().is_some(), g.clone(), stop.clone())));
         if let Some((true, group, stop)) = open {
-            // signed in or out: the rows made again; else only its words (the clock moves on)
-            if changed || matches!(s.state, SyncState::Synced { .. }) {
+            // made again only when what's shown changed, so a button being pressed isn't taken away
+            if changed {
                 self.fill_account(&group, &s, &stop);
             }
         }
     }
 
     pub(super) fn account_dialog(self: &Rc<Self>) {
-        let dialog = adw::PreferencesDialog::builder().title("Account").content_width(560).content_height(440).build();
+        let dialog = adw::PreferencesDialog::builder().title("Account").content_width(560).content_height(500).build();
         let page = adw::PreferencesPage::new();
         let group = adw::PreferencesGroup::builder()
             .title("Your Radiance account")
@@ -214,11 +242,13 @@ impl Ui {
         let stop = Arc::new(AtomicBool::new(false));
         DIALOG.with(|d| *d.borrow_mut() = Some((dialog.downgrade(), group.clone(), stop.clone())));
         ROWS.with(|r| r.borrow_mut().clear());
+        ERROR.with(|x| x.borrow_mut().take());
         // drawn with what's known before it opens (it takes its height from its rows then); a check follows
-        let known = shot_shown().or_else(|| LAST.with(|l| l.borrow().clone())).unwrap_or(Shown { account: None, state: SyncState::SignedOut });
+        let known = shot_shown().or_else(|| LAST.with(|l| l.borrow().clone())).unwrap_or(Shown { account: None, state: SyncState::SignedOut, last: None, signing: false, error: None });
         self.fill_account(&group, &known, &stop);
         LAST.with(|l| *l.borrow_mut() = Some(known));
         dialog.connect_closed(move |_| {
+            // closed while signing in: cancelled
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
             DIALOG.with(|d| *d.borrow_mut() = None);
         });
@@ -231,48 +261,81 @@ impl Ui {
         for row in ROWS.with(|r| r.take()) {
             group.remove(&row);
         }
-        let add = |row: &adw::ActionRow| {
-            group.add(row);
+        let add = |title: &str, subtitle: &str| {
+            let row = adw::ActionRow::builder().title(title).subtitle(subtitle).use_markup(false).build();
+            group.add(&row);
             ROWS.with(|r| r.borrow_mut().push(row.clone().upcast()));
+            row
         };
+        let warning = || gtk::Image::builder().icon_name("dialog-warning-symbolic").css_classes(["warning"]).build();
         match &s.account {
             None => {
-                let row = adw::ActionRow::builder().title("Not signed in").subtitle(SIGNED_OUT).build();
-                row.add_prefix(&gtk::Image::from_icon_name("avatar-default-symbolic"));
-                add(&row);
-                let me = Rc::downgrade(self);
-                let stop = stop.clone();
-                let sign_in = icon_button("web-browser-symbolic", "Sign in with Google", true, move |b| {
-                    if let Some(me) = me.upgrade() {
-                        me.account_sign_in(b, stop.clone());
-                    }
-                });
-                let row = adw::ActionRow::builder().title("Opens your browser").subtitle("Your ratings use this sign-in too.").build();
-                row.add_suffix(&sign_in);
-                add(&row);
+                add("Not signed in", if s.state == SyncState::Ended { ENDED } else { SIGNED_OUT }).add_prefix(&gtk::Image::from_icon_name("avatar-default-symbolic"));
+                if let Some(why) = &s.error {
+                    add("Sign-in didn't finish", why).add_prefix(&warning());
+                }
+                if s.signing {
+                    let row = add("Finish signing in with Google in your browser", "This window updates by itself.");
+                    row.add_prefix(&gtk::Spinner::builder().spinning(true).build());
+                    row.add_suffix(&icon_button("process-stop-symbolic", "Cancel", false, |_| {
+                        SIGNING.with(|x| {
+                            if let Some(stop) = x.borrow().as_ref() {
+                                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        });
+                    }));
+                } else {
+                    let me = Rc::downgrade(self);
+                    let stop = stop.clone();
+                    let sign_in = icon_button("web-browser-symbolic", "Sign in with Google", true, move |_| {
+                        if let Some(me) = me.upgrade() {
+                            me.account_sign_in(stop.clone());
+                        }
+                    });
+                    add("Opens your browser", "Your ratings use this sign-in too.").add_suffix(&sign_in);
+                }
             }
             Some((name, email)) => {
-                let row = adw::ActionRow::builder().title(if name.is_empty() { email.as_str() } else { name.as_str() }).subtitle(email.as_str()).build();
-                row.add_prefix(&gtk::Image::from_icon_name("avatar-default-symbolic"));
-                add(&row);
-                let state = adw::ActionRow::builder().title("Liked Songs and playlists").subtitle(state_words(&s.state, now_ms())).build();
-                if matches!(s.state, SyncState::Problem(_)) {
-                    state.add_prefix(&gtk::Image::builder().icon_name("dialog-warning-symbolic").css_classes(["warning"]).build());
+                add(if name.is_empty() { email } else { name }, email).add_prefix(&gtk::Image::from_icon_name("avatar-default-symbolic"));
+                let line = line_words(&s.state, s.last, now_ms());
+                match s.state {
+                    SyncState::Off => {
+                        let me = Rc::downgrade(self);
+                        let on = icon_button("view-refresh-symbolic", "Turn On Sync", true, move |_| {
+                            sync::turn_on();
+                            if let Some(me) = me.upgrade() {
+                                me.refresh_account();
+                            }
+                        });
+                        add("Liked Songs and playlists", &line).add_suffix(&on);
+                    }
+                    SyncState::Held(_) => {
+                        add("Removed on another device", &line).add_prefix(&warning());
+                        add("Keep them", "They stay here and go back to your account.").add_suffix(&icon_button("emblem-favorite-symbolic", "Keep Them", true, |_| sync::decide(Decision::Keep)));
+                        add("Remove them", "Their saved files go to the Trash.").add_suffix(&icon_button("user-trash-symbolic", "Remove Here Too", false, |_| sync::decide(Decision::Remove)));
+                    }
+                    _ => {
+                        let row = add("Liked Songs and playlists", &line);
+                        if matches!(s.state, SyncState::Problem(_)) {
+                            row.add_prefix(&warning());
+                        }
+                        let now = icon_button("view-refresh-symbolic", "Sync Now", false, |_| sync::sync_now());
+                        now.set_sensitive(s.state != SyncState::Syncing);
+                        row.add_suffix(&now);
+                    }
                 }
-                let now = icon_button("view-refresh-symbolic", "Sync Now", false, |_| sync::sync_now());
-                now.set_sensitive(s.state != SyncState::Syncing);
-                state.add_suffix(&now);
-                add(&state);
                 let me = Rc::downgrade(self);
                 let out = icon_button("system-log-out-symbolic", "Sign Out", false, move |_| {
                     let Some(me) = me.upgrade() else { return };
                     let weak = Rc::downgrade(&me);
                     bg(
                         || {
-                            if let Some(a) = feedback::signed_in() {
+                            let account = feedback::signed_in();
+                            feedback::forget();
+                            sync::sync_now(); // the worker sees it's signed out
+                            if let Some(a) = account {
                                 feedback::sign_out_there(&a.token);
                             }
-                            feedback::forget();
                         },
                         move |_| {
                             if let Some(me) = weak.upgrade() {
@@ -282,17 +345,20 @@ impl Ui {
                         },
                     );
                 });
-                let row = adw::ActionRow::builder().title("Sign out of this computer").subtitle("Your Liked Songs and playlists stay here as they are; they just stop syncing.").build();
-                row.add_suffix(&out);
-                add(&row);
+                add("Sign out of this computer", "Your Liked Songs and playlists stay here as they are; they just stop syncing.").add_suffix(&out);
             }
         }
     }
 
     /// Google in the browser (as Rate's sign-in), then a sync at once.
-    fn account_sign_in(self: &Rc<Self>, button: &gtk::Button, stop: Arc<AtomicBool>) {
-        button.set_sensitive(false);
-        let b = button.downgrade();
+    fn account_sign_in(self: &Rc<Self>, stop: Arc<AtomicBool>) {
+        if SIGNING.with(|x| x.borrow().is_some()) {
+            return;
+        }
+        stop.store(false, std::sync::atomic::Ordering::Relaxed);
+        SIGNING.with(|x| *x.borrow_mut() = Some(stop.clone()));
+        ERROR.with(|x| x.borrow_mut().take());
+        self.refresh_account();
         let me = Rc::downgrade(self);
         bg(
             move || {
@@ -304,16 +370,17 @@ impl Ui {
                 })
             },
             move |got: Result<Account, feedback::Failure>| {
-                if let Some(b) = b.upgrade() {
-                    b.set_sensitive(true);
-                }
+                SIGNING.with(|x| x.borrow_mut().take());
                 let Some(me) = me.upgrade() else { return };
                 match got {
                     Ok(_) => {
-                        sync::sync_now();
+                        sync::turn_on();
                         me.toast("Signed in. Your Liked Songs and playlists will sync.");
                     }
-                    Err(f) => me.toast(&f.words()),
+                    Err(f) => {
+                        ERROR.with(|x| *x.borrow_mut() = Some(f.sign_in_words()));
+                        me.toast(&f.sign_in_words());
+                    }
                 }
                 me.refresh_account();
             },
