@@ -123,7 +123,15 @@ try {
   await page.waitForSelector("body[data-ready]");
   const version = /const VERSION = "([0-9a-f]+)"/.exec(fs.readFileSync(path.join(b, "sw.js"), "utf8"))[1];
   if (!(await page.evaluate((v) => caches.has(`app-${v}`), version))) await takeOver().catch(() => {});
-  await page.waitForFunction(async (v) => (await caches.has(`app-${v}`)) && (await navigator.serviceWorker.getRegistration()).active?.state === "activated" && !(await navigator.serviceWorker.getRegistration()).installing, version);
+  // (polled here: waitForFunction takes an async predicate's promise for a yes)
+  for (const until = Date.now() + 60_000; ; await page.waitForTimeout(250)) {
+    const ready = await page.evaluate(async (v) => {
+      const r = await navigator.serviceWorker.getRegistration();
+      return (await caches.has(`app-${v}`)) && r.active?.state === "activated" && !r.installing && !r.waiting;
+    }, version);
+    if (ready) break;
+    if (Date.now() > until) throw new Error("FAIL: the new worker didn't take over");
+  }
   check((await load("after B's worker")) === "B", "with B's worker: all B");
   await offline(true);
   check((await load("B's worker, offline")) === "B", "offline: all B (the version before is still kept, and isn't preferred)");
